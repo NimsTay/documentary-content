@@ -24,7 +24,10 @@ model_name = "eleven_v4_turbo"
 # voice_id = "JYUzXNeyCPmymMkfcicu"
 
 #grandfather joe british
-voice_id = "0lp4RIz96WD1RUtvEu3Q"
+# voice_id = "0lp4RIz96WD1RUtvEu3Q"
+
+#josh mid twenties midlands english
+voice_id = "JxfH70f7jvYhi0DKD8Xs"
 
 storyboard_text = open(narrative_path).read()
 

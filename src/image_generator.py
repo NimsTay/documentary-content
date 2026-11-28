@@ -104,6 +104,12 @@ for scene_block in scene_blocks:
     # The scene number is the first thing on the first line, e.g. "1" from "1" or "1: Title"
     scene_number = re.match(r"\d+", scene_block).group()
 
+    # Skip scenes whose image was already made
+    image_path = os.path.join(images_folder, f"scene_{scene_number}.png")
+    if os.path.exists(image_path):
+        print(f"skipping scene {scene_number}, image already exists")
+        continue
+
     print(f"starting scene {scene_number}")
     image_bytes = generate_krea_image(scene_block)
 
@@ -111,5 +117,5 @@ for scene_block in scene_blocks:
         print(f"image failed for scene {scene_number}")
         continue
 
-    open(os.path.join(images_folder, f"scene_{scene_number}.png"), "wb").write(image_bytes)
-    print(f"saved {images_folder}/scene_{scene_number}.png")
+    open(image_path, "wb").write(image_bytes)
+    print(f"saved {image_path}")

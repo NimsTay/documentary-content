@@ -1,0 +1,24 @@
+Core hook: James Bond was never one man. The thumbnail sells the secret that the world's most famous spy was built from real spies, shown as one tuxedo-clad man whose face is split between a 1940s spy and a modern look.
+
+Trends used:
+- High-contrast, high-emotion close-up: the 2026 trend reports say clean minimal thumbnails are losing click-through to bold, emotional, high-contrast ones. A tense face in a dark casino fits.
+- Subject in a visually interesting environment (documentary layout): a 1941 casino with chandeliers gives the story a place and a mood.
+- One visual cue (a single glowing split line down the face): it gives a before/after feel and creates the curiosity gap of "who is he really?"
+- Mobile-first readability: one subject, 3 big words, thick outlined text.
+
+Text options:
+1. BOND WAS NEVER ONE MAN  (pick)
+2. THE REAL JAMES BOND
+3. BOND'S SECRET IDENTITY
+
+Image prompt:
+```
+Photorealistic photograph for a YouTube thumbnail, 16:9, 1280x720, shot on a full-frame camera with an 85mm lens at f/1.8, real people in a real place. A man in his 30s in a black 1940s dinner jacket and bow tie sitting at a green felt casino table, leaning slightly toward the camera with narrowed, suspicious eyes and a tense, knowing look, a single glowing thin white crack running down the middle of his face as a visual cue, a dim 1941 casino in Estoril behind him with two blurred men in dark suits by an arched window, warm light from crystal chandeliers overhead and a small brass table lamp on the felt, deep black shadows against warm gold and green felt for strong contrast, high-contrast close-up face composition, subject placed in a real documentary location, natural skin texture with visible pores, realistic hair strands, real wool and satin fabric texture, slight film grain, shallow depth of field, bold text reading "BOND WAS NEVER ONE MAN" in thick white sans-serif capitals with a heavy black outline and soft drop shadow, with "NEVER" in bright red, placed on the right third of the frame in three stacked lines, subject on the left third, slightly low camera angle, sharp focus on the face, documentary photography style
+```
+
+Negative prompt:
+```
+anime, cartoon, illustration, manga, cel shading, 3d render, cgi, digital painting, drawing, plastic skin, airbrushed
+```
+
+Tip: A/B test the text "THE REAL JAMES BOND" against the pick, and try a version with the man seen from behind facing the chandeliers, with no face, for a more mysterious feel.

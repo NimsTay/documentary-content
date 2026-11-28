@@ -6,9 +6,10 @@ import json
 import re
 import sys
 
-# The doc name is passed in as the first argument; focal_coords.json is saved in images/<doc>
+# The doc name is passed in as the first argument; images are read from images/<doc>, focal_coords.json is saved in inputs/<doc>
 project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMAGES_FOLDER = os.path.join(project_folder, "images", sys.argv[1])
+INPUTS_FOLDER = os.path.join(project_folder, "inputs", sys.argv[1])
 
 
 root = tk.Tk()
@@ -68,7 +69,7 @@ def next_image():
     name = os.path.basename(files[index].replace('.png', '').replace('.jpg', '').replace('.jpeg', ''))
     data[name] = {"x": selected[0], "y": selected[1]}
 
-    with open(os.path.join(IMAGES_FOLDER, "focal_coords.json"), "w") as f:
+    with open(os.path.join(INPUTS_FOLDER, "focal_coords.json"), "w") as f:
         json.dump(data, f, indent=4)
 
     index += 1

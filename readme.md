@@ -16,3 +16,7 @@
 pkill -9 -f ffmpeg -y -loglevel error -f rawvideo
 
 pkill -9 -f "src/"
+
+
+# claude short lived token  
+claude setup-token

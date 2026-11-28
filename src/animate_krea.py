@@ -2,9 +2,8 @@
 # For every image in images/<doc_name>/ (scene_1.png, scene_2.png, ...) that has audio in audio/<doc_name>/:
 #   1. (Krea call is commented out for now) animates the image with Krea using the scene's "* Direction:" line, the raw video is kept in videos/<doc_name>/raw/
 #   2. upscales the raw video to 1080p with ffmpeg
-#   3. the video is slowed down to last min(14 seconds, audio length):
-#      - audio 14 seconds or shorter: one steady slow speed, the video ends when the audio ends
-#      - audio longer than 14 seconds: the video eases smoothly to a stop on its last frame at 14 seconds, and that frame is held while the audio keeps going
+#   3. the video is slowed down to last min(12 seconds, audio length) at one steady slow speed.
+#      If the audio is longer, the same slowed video loops from the start, and the clip drifts to black as the audio ends
 #   4. if the scene has a real photo (images/<doc_name>/real_photos/scene_N.*) it fades in over the video, stays for half the audio,
 #      and dissolves out (same look as animate_parallax.py)
 # The finished clip (with the audio) is saved as videos/<doc_name>/animated_narrated_clips/scene_N.mp4
@@ -27,8 +26,8 @@ HEADERS = {"Authorization": f"Bearer {os.environ['KREA_KEY']}"}
 VIDEO_MODEL_ENDPOINT = f"{API_BASE}/generate/video/bytedance/seedance-1.0-pro-fast"
 VIDEO_RESOLUTION = "720p"
 PHOTO_SCENE_KREA_SECONDS = 7        # length asked from Krea for scenes with a real photo (slowed down to match the audio)
-MAX_VIDEO_SECONDS = 12              # the raw video is slowed to play over this long, then its last frame is frozen until the audio ends
-EASE_OUT_SECONDS = 5                # the video slows smoothly to a stop over its last this-many seconds before freezing
+MAX_VIDEO_SECONDS = 12              # the raw video is slowed to play over this long, then it loops from the start until the audio ends
+FADE_TO_BLACK_SECONDS = 1.5         # the clip drifts to black over the last this-many seconds of the audio
 
 # Output video settings
 OUTPUT_WIDTH = 1920
@@ -210,25 +209,8 @@ def overlay_photo(frame, framed_photo, photo_zoom, photo_alpha):
     return frame
 
 
-def get_raw_video_seconds_at(output_seconds, raw_seconds, move_seconds, ease_out_seconds):
-    # Which second of the raw video should be on screen at this moment of the output.
-    # The video plays at a steady slow speed, then in the last ease_out_seconds the speed falls smoothly to zero so it glides to a stop on the last frame.
-    # The steady speed is picked so the video reaches its last frame exactly when move_seconds is over (ease_out_seconds = 0 means one steady speed the whole way).
-    steady_speed = raw_seconds / (move_seconds - ease_out_seconds / 2)
-    steady_part_end = move_seconds - ease_out_seconds
-    if output_seconds <= steady_part_end:
-        return steady_speed * output_seconds
-    if output_seconds < move_seconds:
-        # The speed follows half a cosine wave (full speed -> zero), so it starts slowing gently and settles gently with no sudden change at either end.
-        # Adding up that speed over time gives the distance travelled: (ease_out_seconds / 2) * (progress + sin(pi * progress) / pi)
-        ease_out_progress = (output_seconds - steady_part_end) / ease_out_seconds
-        distance_in_ease_out = steady_speed * (ease_out_seconds / 2) * (ease_out_progress + np.sin(np.pi * ease_out_progress) / np.pi)
-        return steady_speed * steady_part_end + distance_in_ease_out
-    return raw_seconds
-
-
 def get_usable_raw_seconds(raw_video_path):
-    # Some Krea videos fade to black in their last moment. Holding that last frame would leave a black screen,
+    # Some Krea videos fade to black in their last moment. Looping from there would flash a black frame each loop,
     # so find the last frame that is still at least half as bright as the clip normally is, and only use the video up to there.
     # Frames are read tiny (64x36) because only their brightness matters
     decoder = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", raw_video_path, "-vf", "scale=64:36", "-f", "rawvideo", "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE)
@@ -244,6 +226,12 @@ def get_usable_raw_seconds(raw_video_path):
     return (last_good_frame + 1) / FRAMES_PER_SECOND
 
 
+def start_decoder(raw_video_path, raw_seconds):
+    # Decoder: upscale the raw video to 1080p and send us its frames at normal speed (we slow it down ourselves)
+    video_filter = f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:flags=lanczos"
+    return subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", raw_video_path, "-t", str(raw_seconds), "-vf", video_filter, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
+
+
 def read_frame(decoder):
     # Read the next 1080p frame from ffmpeg as a float picture, or None when the video has ended
     frame_bytes = decoder.stdout.read(OUTPUT_WIDTH * OUTPUT_HEIGHT * 3)
@@ -257,15 +245,12 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
     # only the part of the raw video before any fade to black at the end
     raw_seconds = get_usable_raw_seconds(raw_video_path)
 
-    # The raw video is slowed down to play over 12 seconds (or the whole audio if that is shorter).
-    # It always eases smoothly to a stop on its last frame, then that frame is frozen until the audio ends.
-    # Short clips get a shorter ease out (half their length at most) so they still move for a while first
+    # The raw video is slowed down to play over 12 seconds (or the whole audio if that is shorter) at one steady speed,
+    # then loops from the start for as long as the audio keeps going
     move_seconds = min(MAX_VIDEO_SECONDS, audio_seconds)
-    ease_out_seconds = min(EASE_OUT_SECONDS, move_seconds / 2)
+    slow_speed = raw_seconds / move_seconds
 
-    # Decoder: upscale the raw video to 1080p and send us its frames at normal speed (we slow it down ourselves below)
-    video_filter = f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:flags=lanczos"
-    decoder = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", raw_video_path, "-t", str(raw_seconds), "-vf", video_filter, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
+    decoder = start_decoder(raw_video_path, raw_seconds)
 
     # Encoder: takes our finished frames, adds the audio file and writes the mp4
     encoder = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{OUTPUT_WIDTH}x{OUTPUT_HEIGHT}", "-r", str(FRAMES_PER_SECOND), "-i", "-", "-i", audio_path, "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", final_video_path], stdin=subprocess.PIPE)
@@ -286,8 +271,18 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
     for frame_number in range(total_output_frames):
         seconds_so_far = frame_number / FRAMES_PER_SECOND
 
-        # Work out where in the raw video we are (in frames, e.g. 41.3 = a bit after frame 41) and step forward to that frame
-        raw_position = get_raw_video_seconds_at(seconds_so_far, raw_seconds, move_seconds, ease_out_seconds) * FRAMES_PER_SECOND
+        # Work out where in the raw video we are (in frames, e.g. 41.3 = a bit after frame 41). The % wraps it back to the start to loop
+        raw_position = (slow_speed * seconds_so_far % raw_seconds) * FRAMES_PER_SECOND
+
+        # The loop went back to the start: restart the decoder so it reads the video from its first frame again
+        if int(raw_position) < raw_frame_number:
+            decoder.kill()
+            decoder = start_decoder(raw_video_path, raw_seconds)
+            raw_frame_number = 0
+            raw_frame = read_frame(decoder)
+            next_raw_frame = read_frame(decoder)
+
+        # Step forward to the frame we need
         while raw_frame_number < int(raw_position) and next_raw_frame is not None:
             raw_frame = next_raw_frame
             next_raw_frame = read_frame(decoder)
@@ -310,6 +305,11 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
                 photo_zoom = 1 + photo_slow_zoom * time_on_screen
                 frame = frame * (1 - background_darken * photo_alpha)
                 frame = overlay_photo(frame, framed_photo, photo_zoom, photo_alpha)
+
+        # Drift to black as the audio ends
+        seconds_left = audio_seconds - seconds_so_far
+        if seconds_left < FADE_TO_BLACK_SECONDS:
+            frame = frame * (seconds_left / FADE_TO_BLACK_SECONDS)
 
         encoder.stdin.write(np.clip(frame, 0, 255).astype("uint8").tobytes())
 

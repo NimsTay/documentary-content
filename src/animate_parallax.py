@@ -44,18 +44,18 @@ caption_padding_pixels = 14      # empty space around the caption text
 
 # The camera move for every clip. The zoom ends on each scene's x and y pixel from focal_coords.json
 motion_text = "slowly zoom in, fade in from black"
-focal_coords_file = images_folder + "/focal_coords.json"
+focal_coords_file = "inputs/" + doc_name + "/focal_coords.json"
 
 frames_per_second = 24  # must match the Krea clips (24), clips with different frame rates break the final join
 fade_in_seconds = 2
-max_motion_seconds = 12  # all the motion (camera, sway, parallax, glow, dust) plays over this long, then the picture freezes until the audio ends
+max_motion_seconds = 18  # all the motion (camera, sway, parallax, dust) plays over this long, then the picture freezes until the audio ends
 ease_out_seconds = 5     # the motion slows smoothly to a stop over its last this-many seconds before freezing
 
 # Soft glow pulse settings (OFF until you uncomment its two sections): the bright areas swell and fade like light breathing
 glow_threshold = 120             # only pixels brighter than this glow (lower = more of the picture glows)
 glow_blur = 90                   # how wide and soft the glow is (bigger = the light spills further into the dark areas around it)
-glow_strength = 1.4              # how bright the glow gets at its peak
-glow_pulses_per_second = 0.13     # 0.2 is one slow breath every 5 seconds
+glow_strength = 0.8              # how bright the glow gets at its peak (it fades all the way off between flashes)
+glow_pulses_per_second = 0.25    # 0.25 is one slow flash every 4 seconds
 
 # Drifting haze settings (OFF until you uncomment its two sections): faint mist sliding sideways, thicker toward the bottom
 haze_strength = 0.3              # how thick the mist is (0 = none, 0.5 = heavy)
@@ -243,8 +243,9 @@ def make_glow_layer(image):
 
 
 def add_glow_pulse(lit_image, glow_layer, seconds_so_far):
-    # The halo swells and fades smoothly, like slow breathing
-    pulse = 0.5 + 0.5 * np.sin(2 * np.pi * glow_pulses_per_second * seconds_so_far)
+    # The halo swells and fades smoothly, like slow breathing.
+    # Squaring the wave keeps it off most of the time and makes a short soft flash at the peak, so it reads as flashing instead of always bright
+    pulse = (0.5 + 0.5 * np.sin(2 * np.pi * glow_pulses_per_second * seconds_so_far)) ** 2
     return lit_image + glow_layer * glow_strength * pulse
 
 
@@ -311,7 +312,7 @@ def get_motion_seconds_at(seconds_so_far, motion_seconds, ease_seconds):
 
 def make_clip(image_path, audio_path, clip_path, focus_x, focus_y, photo_path=None, depth_map_path=None, caption=None):
     video_seconds = get_audio_seconds(audio_path)
-    # motion lasts 12 seconds (or the whole audio if it is shorter), short clips ease out over half their length at most
+    # motion lasts 18 seconds (or the whole audio if it is shorter), short clips ease out over half their length at most
     motion_seconds = min(max_motion_seconds, video_seconds)
     motion_ease_seconds = min(ease_out_seconds, motion_seconds / 2)
 
@@ -393,7 +394,8 @@ def make_clip(image_path, audio_path, clip_path, focus_x, focus_y, photo_path=No
         lit_image = image.astype(np.float32)
 
         # TRY soft glow pulse (also uncomment its line above in the setup)
-        lit_image = add_glow_pulse(lit_image, glow_layer, motion_clock)
+        # uses the real clock, not the motion clock, so the glow keeps flashing at a steady pace even after the picture freezes
+        lit_image = add_glow_pulse(lit_image, glow_layer, seconds_so_far)
 
         # TRY drifting haze (also uncomment its line above in the setup)
         # lit_image = add_drifting_haze(lit_image, haze_texture, motion_clock)

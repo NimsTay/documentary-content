@@ -272,6 +272,23 @@ def make_label(text, font, fill_hex, text_hex, palette, seed):
 # ---------- stamps ----------
 # a double rounded rectangle and bold text, pushed through a displacement filter (rough edges)
 # and a coarse ink grain (mottled ink, blotches where the stamp did not take)
+# a clean, solid label for the opener stamp: a filled box with a hard drop shadow and plain text, no grain or holes,
+# so it stays readable on top of the busy rays and starburst in every theme
+def make_solid_label(text, font, box_hex, text_hex, shadow_hex):
+    text_left, text_top, text_right, text_bottom = font.getbbox(text)
+    text_width, text_height = text_right - text_left, text_bottom - text_top
+    padding_x, padding_y = int(text_height * 0.6), int(text_height * 0.45)
+    box_width, box_height = text_width + padding_x * 2, text_height + padding_y * 2
+    shadow_offset = max(6, text_height // 5)
+    label_image = Image.new("RGBA", (box_width + shadow_offset, box_height + shadow_offset), (0, 0, 0, 0))
+    label_draw = ImageDraw.Draw(label_image)
+    # hard shadow first, then the box on top, then a thin outline in the text colour
+    label_draw.rounded_rectangle([shadow_offset, shadow_offset, box_width + shadow_offset - 1, box_height + shadow_offset - 1], radius=box_height * 0.18, fill=shadow_hex)
+    label_draw.rounded_rectangle([0, 0, box_width - 1, box_height - 1], radius=box_height * 0.18, fill=box_hex, outline=text_hex, width=max(3, text_height // 14))
+    label_draw.text((padding_x - text_left, padding_y - text_top), text, font=font, fill=text_hex)
+    return label_image
+
+
 def make_stamp(text, font, ink_hex, seed):
     noise_maker = np.random.default_rng(seed)
     text_left, text_top, text_right, text_bottom = font.getbbox(text)

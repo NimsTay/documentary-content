@@ -145,6 +145,7 @@ giant_number_font = load_font("title", int(base_size * 1.25))   # giant numerals
 caption_font = load_font("caption", int(base_size * 0.038))
 label_font = load_font("title", int(base_size * 0.035))
 stamp_font = load_font("title", int(base_size * 0.06))
+opener_stamp_font = load_font("caption", int(base_size * 0.075))  # plain caption font, bigger, so the opener stamp reads clearly
 bubble_font = load_font("title", int(base_size * 0.12))
 PROP_SIZE = int(base_size * 0.26)
 
@@ -388,6 +389,15 @@ def draw_stamp(image, text, center, angle, seconds, stamp_start):
     paste_sprite(image, stamp, center, angle, 1.6 - 0.6 * slam)
 
 
+# the opener stamp: a solid ink box with paper coloured text, ink and paper always contrast in every palette
+def draw_opener_stamp(image, text, center, angle, seconds, stamp_start):
+    slam = clamp_zero_to_one((seconds - stamp_start) / 0.12)
+    if not text or slam <= 0:
+        return
+    label = get_sprite(("opener_stamp", text), lambda: video_effects_generator.make_solid_label(text, opener_stamp_font, ink_color, paper_color, shadow_color))
+    paste_sprite(image, label, center, angle, 1.6 - 0.6 * slam)
+
+
 # spinning sun rays behind everything. Turned at half size, then blown up to cover the frame
 def draw_rays(image, ray_hex, angle, grow=1.0):
     ray_size = int(math.hypot(VIDEO_WIDTH, VIDEO_HEIGHT) * 0.6)
@@ -485,7 +495,7 @@ def draw_opener(seconds):
         paste_sprite(image, starburst, (VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.42), seconds * 10, max(0.05, ease_with_overshoot(reveal)))
         draw_title_strips(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.3, VIDEO_WIDTH * 0.8, seconds - 2.95, paper_color)
         draw_title_word_by_word(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.3, VIDEO_WIDTH * 0.8, seconds - 3.0, ink_color)
-        draw_stamp(image, opener_stamp,(VIDEO_WIDTH * 0.5, VIDEO_HEIGHT * 0.74), -7, seconds, 3.6)
+        draw_opener_stamp(image, opener_stamp, (VIDEO_WIDTH * 0.5, VIDEO_HEIGHT * 0.74), -3, seconds, 3.6)
         if "confetti" in theme["props"]:
             draw_confetti(image, seconds, 3.0, 1)
     # the camera slowly pushes in and turns across the whole opener
@@ -526,10 +536,10 @@ def draw_section_card(part, seconds):
     card_props = [prop_name for prop_name in theme["props"] if prop_name not in ("rays", "confetti")]
     draw_prop(image, card_props[section_number % len(card_props)], (VIDEO_WIDTH * 0.9, VIDEO_HEIGHT * 0.17), (0, -VIDEO_HEIGHT * 0.6), seconds, 0.2)
     draw_prop(image, card_props[(section_number + 1) % len(card_props)], (VIDEO_WIDTH * 0.46, VIDEO_HEIGHT * 0.82), (0, VIDEO_HEIGHT * 0.6), seconds, 0.35)
-    # the title on cut strips, then the stamp slams under it
+    # the title on cut strips, then the stamp slams under it (same solid label as the opener stamp so it is easy to read)
     draw_title_strips(image, title, VIDEO_WIDTH * 0.62, VIDEO_HEIGHT * 0.22, VIDEO_WIDTH * 0.6, seconds - 0.15, paper_color if dark_ground else spot_color)
     draw_title_word_by_word(image, title, VIDEO_WIDTH * 0.62, VIDEO_HEIGHT * 0.22, VIDEO_WIDTH * 0.6, seconds - 0.25, ink_color)
-    draw_stamp(image, get_card_stamp(part),(VIDEO_WIDTH * 0.64, VIDEO_HEIGHT * 0.52), -6, seconds, 0.7)
+    draw_opener_stamp(image, get_card_stamp(part), (VIDEO_WIDTH * 0.64, VIDEO_HEIGHT * 0.52), -6, seconds, 0.7)
     if "confetti" in theme["props"]:
         draw_confetti(image, seconds, 0.4, section_number)
     # the camera starts close and tilted, then settles back while still drifting
@@ -565,7 +575,8 @@ def draw_closer(seconds):
         paste_sprite(image, panel, (VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.45 + (1 - panel_land) * VIDEO_HEIGHT), -1.5)
         draw_title_strips(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.3, VIDEO_WIDTH * 0.62, seconds - 2.3, spot_color)
         draw_title_word_by_word(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.3, VIDEO_WIDTH * 0.62, seconds - 2.4, ink_color)
-        draw_stamp(image, closer_stamp,(VIDEO_WIDTH * 0.66, VIDEO_HEIGHT * 0.6), 8, seconds, 3.1)
+        # same solid label as the opener stamp so it is easy to read
+        draw_opener_stamp(image, closer_stamp, (VIDEO_WIDTH * 0.66, VIDEO_HEIGHT * 0.6), 8, seconds, 3.1)
     if "confetti" in theme["props"]:
         draw_confetti(image, seconds, 2.4, 99)
     # the camera slowly pulls back and turns across the whole closer

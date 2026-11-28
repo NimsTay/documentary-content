@@ -1,0 +1,23 @@
+{
+  "video_title": "The Real James Bond: The Spies Behind 007 and its History",
+  "scene_titles": {
+    "3": "The Bored Stockbroker",
+    "6": "The Real Spies",
+    "10": "Bond Is Born",
+    "13": "Bond Hits the Screen",
+    "16": "A New Face Every Era",
+    "21": "The Search for 007",
+    "24": "The Unexpected Bond"
+  },
+  "opener_stamp": "ESTORIL 1941",
+  "scene_stamps": {
+    "3": "1939",
+    "6": "SAID TO INSPIRE",
+    "10": "CASINO ROYALE 1953",
+    "13": "DR. NO 1962",
+    "16": "SIX ACTORS",
+    "21": "AMAZON TAKES OVER",
+    "24": "FROM TWILIGHT"
+  },
+  "closer_stamp": "THE SEVENTH BOND"
+}
