@@ -1,0 +1,22 @@
+**Core hook:** The shopping day everyone rushes for started as a police complaint.
+
+**Trends used:**
+- High-contrast, high-emotion face: one shocked shopper is a clear focal point for a story about urgency and crowds.
+- Huge mobile-readable text: four short words that still read at phone size.
+
+**Text options:**
+1. IT WAS AN INSULT (pick)
+2. COPS HATED THIS DAY
+3. YOU'RE BEING RUSHED
+
+**Image prompt:**
+```
+Photorealistic photograph for a YouTube thumbnail, 16:9, 1280x720, shot on a full-frame camera with a 50mm lens at f/1.8, real people in a real place. Head-and-shoulders close-up of one adult woman in a dark winter coat and red knit beanie on the right third of the frame, cropped at the upper chest, wide eyes and open mouth in genuine shock, looking into the camera, behind her a tightly packed crowd of winter shoppers seen from behind facing the glowing glass doors of a big store before dawn, warm gold light from the doors falling on her face against a cold dark blue sky, high contrast between warm skin and cool background, high-emotion face as the single focal point, natural skin texture with visible pores, realistic hair strands, real fabric texture, slight film grain, shallow depth of field, huge text reading "IT WAS AN INSULT" in an extra-bold condensed viral clickbait font, bright yellow with a thick black outline and hard drop shadow, stacked on the left half of the frame and filling about a third of the image, eye-level composition with rule of thirds, sharp focus on the face, documentary photography style, framed by a playful hand-drawn border of mid-century modern and Bauhaus doodles, bold geometric shapes, arcs, starbursts and squiggles in rich, colorful retro tones
+```
+
+**Negative prompt:**
+```
+anime, cartoon, manga, cel shading, 3d render, cgi, digital painting, plastic skin, airbrushed, white text
+```
+
+**Tip:** A/B test "COPS HATED THIS DAY" with a stern 1960s police officer's face in place of the shopper.

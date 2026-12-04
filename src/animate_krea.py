@@ -1,5 +1,5 @@
-# TO RUN (from the documentary-content folder): python src/animate_krea.py <doc_name> <narrative_path>
-# For every image in images/<doc_name>/ (scene_1.png, scene_2.png, ...) that has audio in audio/<doc_name>/:
+# TO RUN (from the documentary-content folder): python src/animate_krea.py <doc_name> <narrative_path> scene_1 scene_5
+# For every listed scene that has an image in images/<doc_name>/ (scene_1.png, scene_5.png, ...) and audio in audio/<doc_name>/:
 #   1. (Krea call is commented out for now) animates the image with Krea using the scene's "* Direction:" line, the raw video is kept in videos/<doc_name>/raw/
 #   2. upscales the raw video to 1080p with ffmpeg
 #   3. the video is slowed down to last min(12 seconds, audio length) at one steady slow speed.
@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import requests
 from dotenv import load_dotenv
+import video_effects_generator
 load_dotenv()
 
 # Krea API settings (set KREA_KEY in your .env)
@@ -28,6 +29,9 @@ VIDEO_RESOLUTION = "720p"
 PHOTO_SCENE_KREA_SECONDS = 7        # length asked from Krea for scenes with a real photo (slowed down to match the audio)
 MAX_VIDEO_SECONDS = 12              # the raw video is slowed to play over this long, then it loops from the start until the audio ends
 FADE_TO_BLACK_SECONDS = 1.5         # the clip drifts to black over the last this-many seconds of the audio
+LOOP_TRANSITION_SECONDS = 0.8       # when the video loops, halftone dots sweep across the old last frame to reveal the restarted video
+LOOP_DOT_SPACING = 36               # pixels between halftone dots in the loop transition (bigger = bigger dots)
+LOOP_DOT_ANGLE = 45                 # angle of the halftone dot grid in degrees
 
 # Output video settings
 OUTPUT_WIDTH = 1920
@@ -53,8 +57,8 @@ caption_padding_pixels = 14      # empty space around the caption text
 # The doc name and narrative path are passed in by the orchestrator
 doc_name = sys.argv[1]
 narrative_path = sys.argv[2]
-# Scenes listed after the first two arguments (e.g. scene_3) use the parallax animator instead, so this script skips them
-parallax_scenes = sys.argv[3:]
+# Only the scenes listed after the first two arguments (e.g. scene_1) are made here
+video_scenes = sys.argv[3:]
 
 # Folders are found relative to this file so the script works from any directory
 CONTENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -268,6 +272,14 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
 
     total_output_frames = int(audio_seconds * FRAMES_PER_SECOND)
 
+    # For the loop transition: how far every pixel is from the middle of its halftone dot (made once),
+    # and how far across the screen each column is (0 at the left edge, 1 at the right)
+    dot_distance = video_effects_generator.get_screen_distance(OUTPUT_WIDTH, OUTPUT_HEIGHT, LOOP_DOT_SPACING, LOOP_DOT_ANGLE)
+    screen_x_fraction = np.tile(np.linspace(0, 1, OUTPUT_WIDTH, dtype=np.float32), (OUTPUT_HEIGHT, 1))
+    previous_frame = None
+    outgoing_frame = None
+    loop_transition_start = -1
+
     for frame_number in range(total_output_frames):
         seconds_so_far = frame_number / FRAMES_PER_SECOND
 
@@ -281,6 +293,9 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
             raw_frame_number = 0
             raw_frame = read_frame(decoder)
             next_raw_frame = read_frame(decoder)
+            # Keep the last frame before the loop so the halftone transition can cover it with the restarted video
+            outgoing_frame = previous_frame
+            loop_transition_start = seconds_so_far
 
         # Step forward to the frame we need
         while raw_frame_number < int(raw_position) and next_raw_frame is not None:
@@ -294,6 +309,19 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
         else:
             blend_amount = raw_position - int(raw_position)
             frame = raw_frame * (1 - blend_amount) + next_raw_frame * blend_amount
+
+        # Remember this frame in case the next one starts a loop
+        previous_frame = frame
+
+        # Loop transition: halftone dots grow from left to right, showing the restarted video inside them,
+        # until they join and the old last frame is gone
+        transition_progress = (seconds_so_far - loop_transition_start) / LOOP_TRANSITION_SECONDS
+        if outgoing_frame is not None and transition_progress < 1:
+            # the sweep: columns on the left get full dots first, the right side catches up as the progress reaches 1
+            dot_coverage = np.clip(transition_progress * 2 - screen_x_fraction, 0, 1)
+            # 0.72 * sqrt(coverage) is the dot radius, at full coverage the dots touch and fill the whole screen
+            inside_dot = dot_distance < 0.72 * np.sqrt(dot_coverage)
+            frame = np.where(inside_dot[:, :, None], frame, outgoing_frame)
 
         # Real photo: fades in, grows slowly, fades out. The background dims while it shows.
         if framed_photo is not None:
@@ -328,14 +356,13 @@ for image_path in image_paths:
     raw_video_path = f"{raw_videos_folder}/scene_{scene_number}.mp4"
     final_video_path = f"{clips_folder}/scene_{scene_number}.mp4"
 
+    # Only make the scenes that were listed for this animator
+    if f"scene_{scene_number}" not in video_scenes:
+        continue
+
     # Skip scenes whose finished video is already in the animated_narrated_clips folder
     if os.path.exists(final_video_path):
         print("Skipping scene", scene_number, "- video already exists")
-        continue
-
-    # Skip scenes that the parallax animator makes
-    if f"scene_{scene_number}" in parallax_scenes:
-        print("Skipping scene", scene_number, "- made by the parallax animator")
         continue
 
     # Skip scenes with no narration audio because there is nothing to match the length to

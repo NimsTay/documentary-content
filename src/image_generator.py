@@ -28,8 +28,11 @@ scene_blocks = re.split(r"(?mi)^scene #", storyboard_text)[1:]  # case insensiti
 
 # Generates an image with the Krea Seedream model from the scene text, returns the image bytes (or None)
 def generate_krea_image(scene_block):
-    # The prompt is the whole scene block exactly as written in the storyboard (title, script, image, motion)
-    prompt = "scene #" + scene_block.strip() + "\n"
+    # Pull only the script and visual prompt lines, so the direction and render prompt are not sent to Krea
+    # The "* " bullet is optional because pasted storyboards sometimes lose it
+    script_text = re.search(r"(?mi)^(?:\* )?script: (.+)", scene_block).group(1)
+    image_prompt_text = re.search(r"(?mi)^(?:\* )?visual prompt: (.+)", scene_block).group(1)
+    prompt = "Script: " + script_text + "\nVisual prompt: " + image_prompt_text + "\n"
 
     request_body = {
         "prompt": prompt,

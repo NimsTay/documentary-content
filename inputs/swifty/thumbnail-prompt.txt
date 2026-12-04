@@ -1,0 +1,22 @@
+**Core hook:** A pop star everyone called a snake turned that snake into the biggest tour in history.
+
+**Trends used:**
+- One face with a strong emotion: a defiant look over the shoulder reads instantly on a phone.
+- High contrast, high emotion over clean minimal: a red-lit cobra against a dark stadium sells the drama.
+- A promise the video keeps: the giant snake on stage really is part of the story (Reputation tour).
+
+**Text options:**
+1. THE SNAKE WON (pick)
+2. CAREER OVER?
+3. THEY CALLED HER SNAKE
+
+**Image prompt:**
+```
+Photorealistic photograph for a YouTube thumbnail, shot on a full-frame camera with a 50mm lens at f/1.8, real people in a real place, a blonde pop singer with bangs in a gold sequined bodysuit standing on a stadium stage on the right third of the frame, seen completely from behind, her back to the camera, head turned slightly away and gazing out into the far distance, face fully hidden, only the back of her head and hair, tall confident defiant posture with shoulders back and chin lifted, a gigantic inflatable cobra several stories tall with glowing red eyes rearing up in front of her in the distance, facing her, dark packed stadium with tiny wristband lights, lit by red stage spotlights and one warm spotlight on her hair and shoulders, deep black and red palette with high contrast, one clear focal point, strong emotion readable at phone size through silhouette and body language, realistic hair strands, natural skin texture on her shoulders and arms, real sequin fabric texture, slight film grain, shallow depth of field, huge text reading "THEY CANCELED HER?!" in an extra-bold condensed viral clickbait font, bright yellow with a thick black outline and hard drop shadow, placed on the left side filling about a third of the frame, low camera angle, sharp focus on the singer's hair and sequins, documentary photography style, framed by a playful hand-drawn border of mid-century modern and Bauhaus doodles, bold geometric shapes, arcs, starbursts and squiggles in rich, colorful retro tones, doodles only on the outer edge and never covering the singer or text```
+
+**Negative prompt:**
+```
+anime, cartoon, manga, cel shading, 3d render, cgi, digital painting, plastic skin, airbrushed, white text
+```
+
+**Tip:** A/B test against "CAREER OVER?" with a shocked, teary expression instead of the defiant half-smile.
