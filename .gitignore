@@ -228,4 +228,14 @@ __marimo__/
 *.wav
 *.mp4
 *.srt
+*.blend
+*.blend1
+*.DS_Store
 
+/Users/nimstay/Desktop/DEV/documentary_app/documentary-content/assets
+*.zip
+*.fbx
+*.png
+*.hdr
+*.jpg
+*.png

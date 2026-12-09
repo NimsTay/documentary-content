@@ -1,6 +1,11 @@
 # Runs the whole documentary pipeline: asks for a topic and doc name, uses Claude Code skills to write the
 # narrative, real image suggestions and thumbnail prompt, then runs every script step for that doc name.
+# Order: storyboard -> 4 skills in parallel -> images -> narration audio -> Blender scripts and stills
+#        -> Blender videos -> Krea videos -> parallax videos -> final video -> YouTube description
+# The first run stops after new Blender stills are made, so you can check them in renders/<doc_name>/.
+# Delete any still you want remade, then run again to carry on.
 # TO RUN (from the documentary-content folder): python src/orchestrator.py
+import glob
 import json
 import os
 import subprocess
@@ -13,9 +18,9 @@ subprocess.run(["stty", "sane"])
 # Ask for the folder name first
 doc_name = input("What is the doc name? ")
 
-# Each project has its own folder in inputs/ with its own narrative.txt
+# Each project has its own folder in inputs/ with its own narrative.md
 doc_folder = "inputs/" + doc_name
-narrative_path = doc_folder + "/narrative.txt"
+narrative_path = doc_folder + "/narrative.md"
 
 # Only a new doc needs a topic, an existing doc folder already has its story
 video_topic = ""
@@ -45,112 +50,139 @@ def build_claude_command(skill_prompt):
     return [claude_cli_path, "-p", skill_prompt + no_questions_note, "--allowedTools", claude_allowed_tools]
 
 
-# Step 1: write the storyboard narrative and save it to narrative.txt
+# Prints a big header so each step is easy to spot in the terminal
+def print_step_header(step_name):
+    print('==========================================')
+    print("Running " + step_name)
+    print('==========================================\n\n\n', flush=True)
+
+
+# Step 1: write the storyboard narrative and save it to narrative.md
 storyboard_prompt = "/documentary-storyboard Topic: " + video_topic + ". Save the numbered scenes (only the scenes, in the skill's scene format) to " + narrative_path + "."
 
-# Skip the storyboard if narrative.txt already exists
+# Skip the storyboard if narrative.md already exists
 if os.path.exists(narrative_path):
     print("Skipping /documentary-storyboard, " + narrative_path + " already exists")
 else:
-    print('==========================================')
-    print("Running /documentary-storyboard")
-    print('==========================================\n\n\n')
-    # stdout=subprocess.DEVNULL hides Claude's printed reply, errors (stderr) still show
-    subprocess.run(build_claude_command(storyboard_prompt), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
+    print_step_header("/documentary-storyboard")
+    # Claude's printed reply goes to the terminal, so the output shows here
+    subprocess.run(build_claude_command(storyboard_prompt), stdin=subprocess.DEVNULL, check=True)
     print("/documentary-storyboard finished")
 
-# Step 2: run the real image suggester, the thumbnail prompt and the titles maker at the same time, all reading the new narrative.txt
+# Step 2: run the real image suggester, the thumbnail prompt, the titles maker and the model suggester at the same time, all reading the new narrative.md
 real_images_prompt = "/real-image-suggester Read the narrative from " + narrative_path + "."
 thumbnail_prompt = "/youtube-thumbnail-prompt Read the narrative from " + narrative_path + "."
 titles_prompt = "/titles-json-maker Read the narrative from " + narrative_path + "."
+model_suggestions_prompt = "/model_lookup_suggester Read the narrative from " + narrative_path + "."
 
 # The output file each skill makes, used to skip skills that already ran
 real_images_output_path = doc_folder + "/real_images_suggestions.md"
 thumbnail_output_path = doc_folder + "/thumbnail-prompt.txt"
 titles_output_path = doc_folder + "/titles.json"
+model_suggestions_output_path = doc_folder + "/model_suggestions.md"
 
 # Start each skill only if its output doesn't exist yet, and keep the running ones (with their skill name) so we can wait on them
-# stdout=subprocess.DEVNULL hides Claude's printed reply, errors (stderr) still show
+# Claude's printed reply goes to the terminal, so the output shows here
 running_skill_processes = []
 
 if os.path.exists(real_images_output_path):
     print("Skipping /real-image-suggester, " + real_images_output_path + " already exists")
 else:
     print("Running /real-image-suggester")
-    running_skill_processes.append(("/real-image-suggester", subprocess.Popen(build_claude_command(real_images_prompt), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)))
+    running_skill_processes.append(("/real-image-suggester", subprocess.Popen(build_claude_command(real_images_prompt), stdin=subprocess.DEVNULL)))
 
 if os.path.exists(thumbnail_output_path):
     print("Skipping /youtube-thumbnail-prompt, " + thumbnail_output_path + " already exists")
 else:
     print("Running /youtube-thumbnail-prompt")
-    running_skill_processes.append(("/youtube-thumbnail-prompt", subprocess.Popen(build_claude_command(thumbnail_prompt), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)))
+    running_skill_processes.append(("/youtube-thumbnail-prompt", subprocess.Popen(build_claude_command(thumbnail_prompt), stdin=subprocess.DEVNULL)))
 
 if os.path.exists(titles_output_path):
     print("Skipping /titles-json-maker, " + titles_output_path + " already exists")
 else:
     print("Running /titles-json-maker")
-    running_skill_processes.append(("/titles-json-maker", subprocess.Popen(build_claude_command(titles_prompt), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)))
+    running_skill_processes.append(("/titles-json-maker", subprocess.Popen(build_claude_command(titles_prompt), stdin=subprocess.DEVNULL)))
 
-# Wait for the parallel skills to finish before moving on, and say when each one is done
+if os.path.exists(model_suggestions_output_path):
+    print("Skipping /model_lookup_suggester, " + model_suggestions_output_path + " already exists")
+else:
+    print("Running /model_lookup_suggester")
+    running_skill_processes.append(("/model_lookup_suggester", subprocess.Popen(build_claude_command(model_suggestions_prompt), stdin=subprocess.DEVNULL)))
+
+# Wait for all of the parallel skills to finish before moving on, and say when each one is done
 for skill_name, skill_process in running_skill_processes:
     skill_process.wait()
     print(skill_name + " finished")
 
-# Each step is a script in src/ that takes the doc name and the narrative path as arguments, run in order
-steps = [
-    # "image_generator.py",
-    # "image_coords_extractor.py",  # needed by the parallax animator
-    # "depth_map_generator.py",  # needed by the parallax animator
-    # "narration_voice_generator.py",
-    "animate_parallax.py",  # only makes the parallax scenes
-    "animate_krea.py",  # only makes the video scenes
-    "animate_blender.py",  # only makes the render scenes
-    "final_video_generator.py",
-]
-
-# Each project lists which animator makes each scene in its own animation_scenes_type.json, like:
-# {"parallax": ["scene_3", "scene_4"], "video": ["scene_1", "scene_5"], "render": ["scene_7", "scene_9"]}
-# A brand new doc won't have one yet, so start it with three empty lists
-animation_scenes_path = doc_folder + "/animation_scenes_type.json"
-if not os.path.exists(animation_scenes_path):
-    with open(animation_scenes_path, "w") as animation_scenes_file:
-        json.dump({"parallax": [], "video": [], "render": []}, animation_scenes_file, indent=4)
-
-with open(animation_scenes_path) as animation_scenes_file:
-    animation_scenes = json.load(animation_scenes_file)
-
-# Each animator gets only its own scene names as extra arguments
-scenes_for_step = {"animate_parallax.py": animation_scenes["parallax"], "animate_krea.py": animation_scenes["video"], "animate_blender.py": animation_scenes["render"]}
-
-# How many scenes have been picked across all three types
-picked_scene_count = len(animation_scenes["parallax"]) + len(animation_scenes["video"]) + len(animation_scenes["render"])
-
 try:
-    for step in steps:
-        # With no scenes picked yet, stop before the first animator so the user can fill in animation_scenes_type.json
-        if step in scenes_for_step and picked_scene_count == 0:
-            print(animation_scenes_path + " is empty so orchestrator was ended")
-            sys.exit()
+    # Step 3: make the scene images
+    print_step_header("image_generator.py")
+    subprocess.run([sys.executable, "src/image_generator.py", doc_name, narrative_path], check=True)
 
-        print('==========================================')
-        print("Running", step)
-        print('==========================================\n\n\n')
+    # Step 4: make the narration audio for every scene (the Blender scenes are made as long as their narration)
+    print_step_header("narration_voice_generator.py")
+    subprocess.run([sys.executable, "src/narration_voice_generator.py", doc_name, narrative_path], check=True)
 
-        # Steps that are not animators get no extra arguments
-        extra_arguments = scenes_for_step.get(step, [])
-        subprocess.run([sys.executable, "src/" + step, doc_name, narrative_path] + extra_arguments, check=True)
+    # Each project lists which animator makes each scene in its own animation_scenes_type.json, like:
+    # {"parallax": ["scene_3", "scene_4"], "video": ["scene_1", "scene_5"], "render": ["scene_7", "scene_9"]}
+    animation_scenes_path = doc_folder + "/animation_scenes_type.json"
+
+    # Stop here if the file is missing or empty, so the user can fill it in and run again
+    if not os.path.exists(animation_scenes_path) or open(animation_scenes_path).read().strip() == "":
+        print(animation_scenes_path + " does not exist or is empty so orchestrator was ended")
+        sys.exit()
+
+    with open(animation_scenes_path) as animation_scenes_file:
+        animation_scenes = json.load(animation_scenes_file)
+
+    # Three empty lists also counts as empty, since there are no scenes to animate
+    if len(animation_scenes["parallax"]) + len(animation_scenes["video"]) + len(animation_scenes["render"]) == 0:
+        print(animation_scenes_path + " is empty so orchestrator was ended")
+        sys.exit()
+
+    # The lists can hold numbers (7) or names ("scene_7"). The animators need names like "scene_7", so turn both into names
+    parallax_scene_names = ["scene_" + str(scene_entry).replace("scene_", "") for scene_entry in animation_scenes["parallax"]]
+    video_scene_names = ["scene_" + str(scene_entry).replace("scene_", "") for scene_entry in animation_scenes["video"]]
+
+    # Step 5: write a Blender script and render a still for every render scene, one scene at a time
+    # Count the stills before and after, so we know if this run made new ones
+    renders_folder = "renders/" + doc_name
+    stills_before_count = len(glob.glob(renders_folder + "/scene_*.jpg"))
+    print_step_header("blender_scenes_maker.py")
+    subprocess.run([sys.executable, "src/blender_scenes_maker.py", doc_name], check=True)
+    stills_after_count = len(glob.glob(renders_folder + "/scene_*.jpg"))
+
+    # New stills were made, so stop here and let the user check them before the slow video renders
+    if stills_after_count > stills_before_count:
+        print(str(stills_after_count - stills_before_count) + " new Blender stills were made in " + renders_folder)
+        print("Check them, delete any you want remade, then run the orchestrator again. Orchestrator was ended")
+        sys.exit()
+
+    # Step 6: render the Blender videos and make their narrated clips
+    print_step_header("blender_scene_renderer.py")
+    subprocess.run([sys.executable, "src/blender_scene_renderer.py", doc_name], check=True)
+
+    # Step 7: animate the video scenes with Krea
+    print_step_header("animate_krea.py")
+    subprocess.run([sys.executable, "src/animate_krea.py", doc_name, narrative_path] + video_scene_names, check=True)
+
+    # Step 8: animate the parallax scenes
+    print_step_header("animate_parallax.py")
+    subprocess.run([sys.executable, "src/animate_parallax.py", doc_name, narrative_path] + parallax_scene_names, check=True)
+
+    # Step 9: join every scene clip into the final video (it also adds the subtitles)
+    print_step_header("final_video_generator.py")
+    subprocess.run([sys.executable, "src/final_video_generator.py", doc_name, narrative_path], check=True)
 
     # Last step: write the YouTube description with the same doc name
     description_output_path = doc_folder + "/description.txt"
     if os.path.exists(description_output_path):
         print("Skipping /youtube-description-maker, " + description_output_path + " already exists")
     else:
-        print('==========================================')
-        print("Running /youtube-description-maker")
-        print('==========================================\n\n\n')
+        print_step_header("/youtube-description-maker")
         description_prompt = "/youtube-description-maker Read the narrative from " + narrative_path + "."
-        # stdout=subprocess.DEVNULL hides Claude's printed reply, errors (stderr) still show
-        subprocess.run(build_claude_command(description_prompt), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
+        # Claude's printed reply goes to the terminal, so the output shows here
+        subprocess.run(build_claude_command(description_prompt), stdin=subprocess.DEVNULL, check=True)
         print("/youtube-description-maker finished")
 finally:
     # Runs even if a step crashes: kill every ffmpeg process so they don't pile up in memory

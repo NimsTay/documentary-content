@@ -1,5 +1,5 @@
 # TO RUN: python src/make_voice.py
-# Reads the narrative file (second argument, e.g. inputs/<doc_name>/narrative.txt) and makes one ElevenLabs narration clip per scene, saved as audio/<doc_name>/scene_1.mp3, scene_2.mp3, etc. Existing clips are skipped.
+# Reads the narrative file (second argument, e.g. inputs/<doc_name>/narrative.md) and makes one ElevenLabs narration clip per scene, saved as audio/<doc_name>/scene_1.mp3, scene_2.mp3, etc. Existing clips are skipped.
 import os
 import re
 import sys
@@ -33,8 +33,8 @@ storyboard_text = open(narrative_path).read()
 
 # Each scene starts with "scene #<number>:" and has a "* Script: <narration>" line (capital S or not)
 scene_numbers = re.findall(r"scene #(\d+)", storyboard_text, re.IGNORECASE)
-# The "* " bullet is optional because pasted storyboards sometimes lose it
-scene_scripts = re.findall(r"^(?:\* )?script: (.+)", storyboard_text, re.IGNORECASE | re.MULTILINE)
+# The "- " list bullet is optional (an old "* " bullet also works) because pasted storyboards sometimes lose it
+scene_scripts = re.findall(r"^(?:[*-] )?script: (.+)", storyboard_text, re.IGNORECASE | re.MULTILINE)
 
 
 for scene_number, scene_script in zip(scene_numbers, scene_scripts):

@@ -75,11 +75,11 @@ os.makedirs(clips_folder, exist_ok=True)
 
 def get_direction_prompt(narrative_path, scene_number):
     # Find the "Scene #N" header, then return the text of the next Direction line
-    # The line can be written as "* Direction: ..." or "Direction: ..." depending on the narrative file
+    # The line can be written as "- Direction: ...", "* Direction: ..." or "Direction: ..." depending on the narrative file
     found_scene = False
     with open(narrative_path) as narrative_file:
         for line in narrative_file:
-            line_without_bullet = line.strip().lstrip("* ").strip()
+            line_without_bullet = line.strip().lstrip("#*- ").strip()
             if line_without_bullet.lower() == f"scene #{scene_number}":
                 found_scene = True
             elif found_scene and line_without_bullet.startswith("Direction:"):

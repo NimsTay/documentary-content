@@ -1,0 +1,118 @@
+===== CREDITS =====
+Sources used for the elec documentary.
+
+1. War of the Currents: AC vs. DC Power - U.S. Department of Energy
+   Link: https://www.energy.gov/articles/war-currents-ac-vs-dc-power
+   Used for: DC could not travel far and needed nearby power plants, AC voltage raised and lowered with transformers, AC cheaper to deliver, Chicago 1893 as the turning point, AC as today's grid standard, DC in electronics, solar, batteries and long-distance HVDC lines (Scenes #7, #8, #11, #21, #23, #27, #32, #33)
+
+2. What Was the War of the Currents? - History.com
+   Link: https://www.history.com/articles/what-was-the-war-of-the-currents
+   Used for: Edison's 1888 campaign calling AC dangerous, Tesla selling his patents to Westinghouse in 1888, Westinghouse winning the 1893 Chicago World's Fair lighting with a lower AC bid, Niagara power reaching Buffalo on November 16, 1896 (Scenes #17, #18, #23, #26)
+
+3. The Current Wars - Thomas A. Edison Papers, Rutgers University
+   Link: https://edison.rutgers.edu/life-of-edison/essaying-edison/essay/the-current-wars
+   Used for: overall rivalry, Edison losing the "war" (Scenes #2, #18, #27)
+
+4. War of the currents - Wikipedia
+   Link: https://en.wikipedia.org/wiki/War_of_the_currents
+   Used for: Edison's allies arranging for the first electric chair to use a Westinghouse generator, 1892 merger ending the war (Scenes #20, #22)
+
+5. Pearl Street Station - Wikipedia
+   Link: https://en.wikipedia.org/wiki/Pearl_Street_Station
+   Used for: Pearl Street opening September 4, 1882, in lower Manhattan, direct current (Scene #6)
+
+6. Milestones: Pearl Street Station, 1882 - Engineering and Technology History Wiki (IEEE)
+   Link: https://ethw.org/Milestones:Pearl_Street_Station,_1882
+   Used for: six large dynamos at Pearl Street, first permanent central station for incandescent lighting (Scene #6)
+
+7. Edison 'Jumbo' Engine-driven Dynamo - ASME
+   Link: https://www.asme.org/about-asme/engineering-history/landmarks/48-Edison-Jumbo-Engine-driver-Dynamo
+   Used for: Pearl Street dynamos producing direct current (Scenes #6, #7)
+
+8. Places of Invention: Nikola Tesla's Life in New York - Gotham Center
+   Link: https://www.gothamcenter.org/blog/places-of-invention-nikola-teslas-life-in-new-york
+   Used for: Tesla arriving in New York in 1884 (Scene #14)
+
+9. Arrives in America - Tesla Science Center at Wardenclyffe
+   Link: https://teslasciencecenter.org/pivotalmoments/arrives-in-america/
+   Used for: Tesla's 1884 arrival with a letter of recommendation from Charles Batchelor (Scene #14)
+
+10. Nikola Tesla - Wikipedia
+    Link: https://en.wikipedia.org/wiki/Nikola_Tesla
+    Used for: Tesla working at Edison Machine Works and leaving over pay, induction motor (Scenes #14, #15, #16)
+
+11. Nikola Tesla - Encyclopaedia Britannica
+    Link: https://www.britannica.com/biography/Nikola-Tesla
+    Used for: born 1856 in Smiljan (now Croatia), died January 7, 1943, in New York (Scenes #13, #30)
+
+12. Nikola Tesla - APS News, American Physical Society
+    Link: https://aps.org/publications/apsnews/200305/history.cfm
+    Used for: Tesla dying virtually penniless in the Hotel New Yorker (Scene #30)
+
+13. George Westinghouse - Linda Hall Library
+    Link: https://www.lindahall.org/about/news/scientist-of-the-day/george-westinghouse/
+    Used for: air brake patent in April 1869, exclusive rights to Tesla's AC patents in 1888 (Scenes #10, #17)
+
+14. George Westinghouse - Wikipedia
+    Link: https://en.wikipedia.org/wiki/George_Westinghouse
+    Used for: born October 6, 1846, in Central Bridge, New York, Union Army and Navy service, died March 12, 1914 (Scenes #9, #29)
+
+15. George Westinghouse - Encyclopaedia Britannica
+    Link: https://www.britannica.com/print/article/641020
+    Used for: Westinghouse buying Tesla's AC motor patents and hiring Tesla (Scene #17)
+
+16. Edison vs. Westinghouse: A Shocking Rivalry - Smithsonian Magazine
+    Link: https://www.smithsonianmag.com/history/edison-vs-westinghouse-a-shocking-rivalry-102146036/
+    Used for: Harold Brown's animal demonstrations with Edison's help, Brown obtaining Westinghouse generators, Kemmler execution on August 6, 1890 (Scenes #19, #20)
+
+17. The Westinghouse/Edison Rivalry - stray dogs, circus elephants, and getting Westinghoused - Scientific American
+    Link: https://www.scientificamerican.com/blog/plugged-in/the-westinghouseedison-rivalry-stray-dogs-circus-elephants-and-getting-westinghoused/
+    Used for: the term "Westinghoused" for death by electricity (Scene #21)
+
+18. 1,093 Light Bulb Moments: The Many Inventions From The Wizard Of Menlo Park - GE Reports
+    Link: https://www.ge.com/news/reports/1093-light-bulb-moments-the-many-inventions-from-the-wizard-of-menlo-park
+    Used for: 1,093 U.S. patents, "Wizard of Menlo Park" nickname (Scenes #4, #31)
+
+19. Thomas Edison - Lemelson-MIT
+    Link: https://lemelson.mit.edu/resources/thomas-edison
+    Used for: phonograph in 1877, light bulb with carbonized filament in 1879, 1892 merger into General Electric (Scenes #4, #5, #22)
+
+20. Ghost in the Machine: Edison Lost the Currents War but Won a Bigger Prize - GE Reports
+    Link: https://www.ge.com/news/reports/ghost-in-the-machine-edison-lost-currents-war-but-won-a-bigger-prize-that-still-helps-keep
+    Used for: Edison losing the currents war, General Electric formation (Scenes #22, #27)
+
+21. Tesla Polyphase System at the 1893 Columbian Exposition - Wikimedia Commons file
+    Link: https://Www.Wikipedia.org/wiki/File:TeslaPOLYPHASEColumbianEXPO1893rwLIPACKownerA.pdf
+    Used for: Tesla's polyphase AC system shown at the 1893 fair (Scene #24)
+
+22. Tesla and Niagara - PBS
+    Link: https://www.pbs.org/tesla/ll/ll_niagara.html
+    Used for: Westinghouse winning the Niagara Falls generator contract in 1893 (Scene #25)
+
+23. Edison Electric Illuminating Company of New York - Thomas A. Edison Papers, Rutgers University
+    Link: https://edison.rutgers.edu/life-of-edison/companies/company-details/electric-light,-domestic/edison-electric-illuminating-company-of-new-york
+    Used for: Con Edison descending from Edison's original New York company (Scene #34)
+
+24. Consolidated Edison, Inc. - Encyclopedia.com
+    Link: https://encyclopedia.com/books/politics-and-business-magazines/consolidated-edison-inc
+    Used for: name changed to Consolidated Edison in 1936 (Scene #34)
+
+25. Westinghouse - Cameco
+    Link: https://www.cameco.com/businesses/westinghouse
+    Used for: Westinghouse Electric Company today as a nuclear power company owned by Brookfield and Cameco (Scene #35)
+
+26. What's in a Name: Tesla - NIST Taking Measure
+    Link: https://www.nist.gov/blogs/taking-measure/whats-name-tesla
+    Used for: the tesla as the SI unit of magnetic flux density (Scene #36)
+
+27. Tesla (unit) - Wikipedia
+    Link: https://en.wikipedia.org/wiki/Tesla_(unit)
+    Used for: the unit adopted in 1960 (Scene #36)
+
+28. Tesla Motors - Encyclopaedia Britannica
+    Link: https://www.britannica.com/topic/Tesla-Motors
+    Used for: Tesla Motors founded in 2003 and named after Nikola Tesla (Scene #36)
+
+29. Here's Why Tesla Motors Is Named For A Famous Serbian Inventor - Business Insider
+    Link: https://www.businessinsider.in/Heres-Why-Tesla-Motors-Is-Named-For-A-Famous-Serbian-Inventor/articleshow/21719092.cms
+    Used for: the company planning to use the AC induction motor Tesla invented (Scene #36)

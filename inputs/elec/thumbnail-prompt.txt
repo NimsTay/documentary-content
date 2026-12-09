@@ -1,0 +1,23 @@
+**Core hook:** Two geniuses in a face-off over electricity, and one of them was willing to play dirty to win. Who really won the War of the Currents?
+
+**Trends used:**
+- Split-screen versus layout: the 2026 guides favor bold, high-contrast layouts over minimal ones, and a face-off fits a rivalry story exactly. Edison and Tesla stand on opposite sides of the frame.
+- Intense faces instead of open-mouth shock: guides say the shocked face is fading, but faces still appear in most breakout thumbnails. A cold glare and a tense stare keep the emotion without looking cheesy.
+- Three words or fewer: vidIQ's 2026 study of breakout videos found that most of their thumbnails use three words of text or fewer. That reads well on phones, where most YouTube watching happens.
+
+**Text options:**
+1. EDISON'S DIRTY WAR  <-- PICK
+2. AC MEANS DEATH?
+3. WHO REALLY WON?
+
+**Image prompt:**
+```
+Photorealistic photograph for a YouTube thumbnail, 16:9, 1280x720, shot on a full-frame camera with an 85mm lens at f/1.8, real people in a real place. A tense face-off between two 1880s inventors in a dim brick laboratory: on the left, a stocky clean-shaven man in his late thirties with short messy dark hair, white shirt, loose dark necktie and vest, glaring sideways with a cold, suspicious scowl; on the right, a tall thin young man in his late twenties with a small dark mustache, dark hair parted in the middle, high white collar and black wool coat, staring back with calm, intense, defiant eyes, both shown from the chest up, faces turned toward each other, a single bright jagged electric spark arcing between two brass electrodes on the bench between them, the spark lighting both faces in cold blue-white from below while a warm carbon-filament bulb behind the left man casts amber light on his side, split color palette of warm amber on the left and cold electric blue on the right with deep black shadows, split-screen versus composition, intense stare-down expressions, natural skin texture with visible pores, realistic hair strands, real wool and cotton fabric texture, slight film grain, shallow depth of field, huge text reading "EDISON'S DIRTY WAR" in an extra-bold condensed viral clickbait font, bright yellow with a thick black outline and hard drop shadow, placed across the top third of the frame above the two heads, eye-level close-up with both faces large in frame, sharp focus on the faces, documentary photography style, framed by a playful hand-drawn border of mid-century modern and Bauhaus doodles, bold geometric shapes, arcs, starbursts and squiggles in rich, colorful retro tones
+```
+
+**Negative prompt:**
+```
+anime, cartoon, manga, cel shading, 3d render, cgi, digital painting, plastic skin, airbrushed, white text
+```
+
+**Tip:** For an A/B test, try "AC MEANS DEATH?" in red, with only the Edison figure on the left glaring at the camera and the sparking electrodes large on the right.

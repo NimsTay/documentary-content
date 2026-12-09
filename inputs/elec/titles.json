@@ -1,0 +1,27 @@
+{
+  "video_title": "The War of the Currents",
+  "scene_titles": {
+    "3": "The Wizard of Menlo Park",
+    "9": "The Railroad Millionaire",
+    "13": "The Dreamer from Europe",
+    "17": "A New Alliance",
+    "18": "The Smear Campaign",
+    "22": "Edison Slips Away",
+    "23": "The Fair and the Falls",
+    "27": "Winners and Losers",
+    "32": "What Lives On"
+  },
+  "opener_stamp": "EARLY 1880s",
+  "scene_stamps": {
+    "3": "BORN 1847",
+    "9": "BORN 1846",
+    "13": "BORN 1856",
+    "17": "PATENTS BOUGHT",
+    "18": "AC MEANS DEATH",
+    "22": "NAME DROPPED",
+    "23": "CHICAGO 1893",
+    "27": "AC WINS",
+    "32": "STILL HUMMING"
+  },
+  "closer_stamp": "VISION WINS"
+}

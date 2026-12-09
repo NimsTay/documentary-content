@@ -23,15 +23,15 @@ os.makedirs(images_folder, exist_ok=True)
 
 # Split the storyboard into one block of text per scene
 storyboard_text = open(narrative_path).read()
-scene_blocks = re.split(r"(?mi)^scene #", storyboard_text)[1:]  # case insensitive so "Scene #1" and "scene #1" both work
+scene_blocks = re.split(r"(?mi)^(?:#+ )?scene #", storyboard_text)[1:]  # case insensitive, and the optional "## " header works for "## Scene #1" and "Scene #1"
 
 
 # Generates an image with the Krea Seedream model from the scene text, returns the image bytes (or None)
 def generate_krea_image(scene_block):
     # Pull only the script and visual prompt lines, so the direction and render prompt are not sent to Krea
     # The "* " bullet is optional because pasted storyboards sometimes lose it
-    script_text = re.search(r"(?mi)^(?:\* )?script: (.+)", scene_block).group(1)
-    image_prompt_text = re.search(r"(?mi)^(?:\* )?visual prompt: (.+)", scene_block).group(1)
+    script_text = re.search(r"(?mi)^(?:[*-] )?script: (.+)", scene_block).group(1)
+    image_prompt_text = re.search(r"(?mi)^(?:[*-] )?visual prompt: (.+)", scene_block).group(1)
     prompt = "Script: " + script_text + "\nVisual prompt: " + image_prompt_text + "\n"
 
     request_body = {
@@ -57,9 +57,8 @@ def generate_krea_image(scene_block):
 
 # Searches Wikimedia Commons (free stock images, no key needed) using the scene's script text, returns the image bytes (or None)
 def find_stock_image(scene_block):
-    # The search text is the story description from the "* script:" line
-    script_line = [line for line in scene_block.splitlines() if line.startswith("* script:")][0]
-    script_text = script_line.replace("* script:", "").strip()
+    # The search text is the story description from the "- Script:" line (an old "* Script:" line also works)
+    script_text = re.search(r"(?mi)^(?:[*-] )?script: (.+)", scene_block).group(1).strip()
 
     # Commons finds nothing for a whole paragraph, so search with the names in it (capitalized words like Ferdinand, Zeppelin)
     # Words that start a sentence are skipped because they are capitalized for no reason

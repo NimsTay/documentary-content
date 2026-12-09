@@ -73,7 +73,7 @@ parser.add_argument("--caption-font")
 arguments = parser.parse_args()
 
 doc_name = arguments.doc_name
-narrative_path = arguments.narrative_path or os.path.join(project_folder, "inputs", doc_name, "narrative.txt")
+narrative_path = arguments.narrative_path or os.path.join(project_folder, "inputs", doc_name, "narrative.md")
 videos_folder = os.path.join(project_folder, "videos", doc_name)
 # The animators save their finished scene clips here
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")

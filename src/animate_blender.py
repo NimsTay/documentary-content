@@ -421,7 +421,7 @@ def make_scene_clip(scene_number, scene_text):
 # Cut the narrative into scenes
 print("Reading " + narrative_path)
 narrative_text = open(narrative_path).read()
-scene_pieces = re.split(r"^Scene #(\d+)", narrative_text, flags=re.MULTILINE)
+scene_pieces = re.split(r"^(?:#+ )?Scene #(\d+)", narrative_text, flags=re.MULTILINE)
 # The split gives [intro, "1", scene 1 text, "2", scene 2 text, ...]
 scenes_by_number = dict(zip(scene_pieces[1::2], scene_pieces[2::2]))
 
