@@ -1,6 +1,6 @@
 # Runs the whole documentary pipeline: asks for a topic and doc name, uses Claude Code skills to write the
 # narrative, real image suggestions and thumbnail prompt, then runs every script step for that doc name.
-# Order: storyboard -> 4 skills in parallel -> images -> narration audio -> Blender scripts and stills
+# Order: storyboard -> 4 skills in parallel -> images -> image coords -> narration audio -> Blender scripts and stills
 #        -> Blender videos -> Krea videos -> parallax videos -> final video -> YouTube description
 # The first run stops after new Blender stills are made, so you can check them in renders/<doc_name>/.
 # Delete any still you want remade, then run again to carry on.
@@ -118,6 +118,14 @@ try:
     # Step 3: make the scene images
     print_step_header("image_generator.py")
     subprocess.run([sys.executable, "src/image_generator.py", doc_name, narrative_path], check=True)
+
+    # Step 3b: click the focal point on every scene image (a window opens), it is used by the zoom in the Krea and parallax animators
+    focal_coords_path = doc_folder + "/focal_coords.json"
+    if os.path.exists(focal_coords_path):
+        print("Skipping image_coords_extractor.py, " + focal_coords_path + " already exists")
+    else:
+        print_step_header("image_coords_extractor.py")
+        subprocess.run([sys.executable, "src/image_coords_extractor.py", doc_name], check=True)
 
     # Step 4: make the narration audio for every scene (the Blender scenes are made as long as their narration)
     print_step_header("narration_voice_generator.py")

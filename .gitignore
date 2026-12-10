@@ -239,3 +239,6 @@ __marimo__/
 *.hdr
 *.jpg
 *.png
+
+*./renders/
+/Users/nimstay/Desktop/DEV/documentary_app/documentary-content/renders

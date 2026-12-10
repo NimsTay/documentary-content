@@ -5,6 +5,7 @@
 #   3. asks a Claude session running the /blender-script-maker skill to write renders/<doc_name>/scene_N.py
 #   4. runs that script once in Blender, which renders the middle frame as renders/<doc_name>/scene_N.jpg
 # Scenes whose still (scene_N.jpg) already exists are skipped. Delete a still to remake that scene.
+# Scenes that already have a script (scene_N.py) but no still keep their script and only get the still rendered.
 # Workflow: run once to make the stills, check them, delete the ones you don't like, then run again.
 # TO RUN (from the documentary-content folder): python src/blender_scenes_maker.py <doc_name>
 import glob
@@ -87,25 +88,29 @@ for scene_position, scene_number in enumerate(render_scene_numbers, start=1):
         print("Skipping " + scene_name + ", " + still_path + " already exists")
         continue
 
-    # Skip scenes with no Render prompt in the narrative
-    if scene_number not in render_prompts_by_scene_number:
-        print("Skipping " + scene_name + ", no Render prompt in " + narrative_path)
-        continue
+    # Only ask Claude for a script when there is none yet. An existing script is reused as is.
+    if os.path.exists(script_path):
+        print(scene_name + " already has " + script_path + ", skipping the script writing and only rendering the still", flush=True)
+    else:
+        # Skip scenes with no Render prompt in the narrative
+        if scene_number not in render_prompts_by_scene_number:
+            print("Skipping " + scene_name + ", no Render prompt in " + narrative_path)
+            continue
 
-    # Skip scenes with no narration audio because there is nothing to match the length to
-    audio_files = glob.glob(os.path.join(audio_folder, scene_name + ".*"))
-    if not audio_files:
-        print("Skipping " + scene_name + ", no audio in " + audio_folder)
-        continue
+        # Skip scenes with no narration audio because there is nothing to match the length to
+        audio_files = glob.glob(os.path.join(audio_folder, scene_name + ".*"))
+        if not audio_files:
+            print("Skipping " + scene_name + ", no audio in " + audio_folder)
+            continue
 
-    scene_seconds = get_media_seconds(audio_files[0])
-    render_prompt = render_prompts_by_scene_number[scene_number]
-    print(scene_name + " narration is " + str(round(scene_seconds, 2)) + " seconds")
-    print("Render prompt: " + render_prompt, flush=True)
+        scene_seconds = get_media_seconds(audio_files[0])
+        render_prompt = render_prompts_by_scene_number[scene_number]
+        print(scene_name + " narration is " + str(round(scene_seconds, 2)) + " seconds")
+        print("Render prompt: " + render_prompt, flush=True)
 
-    # Claude writes the Blender script with the skill. It runs from the project root so the skill's folders (like forma_test/assets) are found.
-    print("Writing " + script_path + " with /blender-script-maker", flush=True)
-    subprocess.run([claude_cli_path, "-p", make_skill_request(scene_name, scene_seconds, render_prompt), "--allowedTools", claude_allowed_tools], stdin=subprocess.DEVNULL, cwd=project_root_folder)
+        # Claude writes the Blender script with the skill. It runs from the project root so the skill's folders (like forma_test/assets) are found.
+        print("Writing " + script_path + " with /blender-script-maker", flush=True)
+        subprocess.run([claude_cli_path, "-p", make_skill_request(scene_name, scene_seconds, render_prompt), "--allowedTools", claude_allowed_tools], stdin=subprocess.DEVNULL, cwd=project_root_folder)
 
     if not os.path.exists(script_path):
         print("Skipping " + scene_name + ", Claude did not save " + script_path)

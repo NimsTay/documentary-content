@@ -2,12 +2,14 @@
 # For every listed scene that has an image in images/<doc_name>/ (scene_1.png, scene_5.png, ...) and audio in audio/<doc_name>/:
 #   1. (Krea call is commented out for now) animates the image with Krea using the scene's "* Direction:" line, the raw video is kept in videos/<doc_name>/raw/
 #   2. upscales the raw video to 1080p with ffmpeg
-#   3. the video is slowed down to last min(12 seconds, audio length) at one steady slow speed.
-#      If the audio is longer, the same slowed video loops from the start, and the clip drifts to black as the audio ends
+#   3. the video is slowed down to last min(15 seconds, audio length) at one steady slow speed (no looping).
+#      If the audio is longer, the video freezes on its last frame and slowly zooms in toward the scene's point in
+#      inputs/<doc_name>/focal_coords.json until the audio ends, then the clip drifts to black
 #   4. if the scene has a real photo (images/<doc_name>/real_photos/scene_N.*) it fades in over the video, stays for half the audio,
 #      and dissolves out (same look as animate_parallax.py)
 # The finished clip (with the audio) is saved as videos/<doc_name>/animated_narrated_clips/scene_N.mp4
 import glob
+import json
 import os
 import re
 import subprocess
@@ -18,7 +20,6 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import requests
 from dotenv import load_dotenv
-import video_effects_generator
 load_dotenv()
 
 # Krea API settings (set KREA_KEY in your .env)
@@ -27,11 +28,9 @@ HEADERS = {"Authorization": f"Bearer {os.environ['KREA_KEY']}"}
 VIDEO_MODEL_ENDPOINT = f"{API_BASE}/generate/video/bytedance/seedance-1.0-pro-fast"
 VIDEO_RESOLUTION = "720p"
 PHOTO_SCENE_KREA_SECONDS = 7        # length asked from Krea for scenes with a real photo (slowed down to match the audio)
-MAX_VIDEO_SECONDS = 12              # the raw video is slowed to play over this long, then it loops from the start until the audio ends
+MAX_VIDEO_SECONDS = 15              # the raw video is slowed to play over this long, then it freezes on its last frame until the audio ends
 FADE_TO_BLACK_SECONDS = 1.5         # the clip drifts to black over the last this-many seconds of the audio
-LOOP_TRANSITION_SECONDS = 0.8       # when the video loops, halftone dots sweep across the old last frame to reveal the restarted video
-LOOP_DOT_SPACING = 36               # pixels between halftone dots in the loop transition (bigger = bigger dots)
-LOOP_DOT_ANGLE = 45                 # angle of the halftone dot grid in degrees
+FREEZE_ZOOM_PER_SECOND = 0.015      # while frozen, the picture grows by this fraction every second (0.015 = 1.5% per second)
 
 # Output video settings
 OUTPUT_WIDTH = 1920
@@ -71,6 +70,8 @@ os.makedirs(raw_videos_folder, exist_ok=True)
 # Finished clips (animation + narration) go here, scenes already in this folder are not made again
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")
 os.makedirs(clips_folder, exist_ok=True)
+# The x and y pixel (in the scene image) each scene zooms toward, made by image_coords_extractor.py
+focal_coords = json.load(open(os.path.join(CONTENT_ROOT, "inputs", doc_name, "focal_coords.json")))
 
 
 def get_direction_prompt(narrative_path, scene_number):
@@ -214,7 +215,7 @@ def overlay_photo(frame, framed_photo, photo_zoom, photo_alpha):
 
 
 def get_usable_raw_seconds(raw_video_path):
-    # Some Krea videos fade to black in their last moment. Looping from there would flash a black frame each loop,
+    # Some Krea videos fade to black in their last moment. Freezing on a black frame would look broken,
     # so find the last frame that is still at least half as bright as the clip normally is, and only use the video up to there.
     # Frames are read tiny (64x36) because only their brightness matters
     decoder = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", raw_video_path, "-vf", "scale=64:36", "-f", "rawvideo", "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE)
@@ -244,13 +245,19 @@ def read_frame(decoder):
     return np.frombuffer(frame_bytes, np.uint8).reshape(OUTPUT_HEIGHT, OUTPUT_WIDTH, 3).astype(np.float32)
 
 
-def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption):
+def zoom_toward_point(frame, zoom_amount, focal_x, focal_y):
+    # Grow the picture around the focal point (the focal point stays where it is on screen, everything else moves away from it)
+    zoom_matrix = np.float32([[zoom_amount, 0, focal_x * (1 - zoom_amount)], [0, zoom_amount, focal_y * (1 - zoom_amount)]])
+    return cv2.warpAffine(frame, zoom_matrix, (OUTPUT_WIDTH, OUTPUT_HEIGHT), flags=cv2.INTER_LINEAR)
+
+
+def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption, focal_x, focal_y):
     audio_seconds = get_media_seconds(audio_path)
     # only the part of the raw video before any fade to black at the end
     raw_seconds = get_usable_raw_seconds(raw_video_path)
 
-    # The raw video is slowed down to play over 12 seconds (or the whole audio if that is shorter) at one steady speed,
-    # then loops from the start for as long as the audio keeps going
+    # The raw video is slowed down to play over 15 seconds (or the whole audio if that is shorter) at one steady speed.
+    # After that it freezes on its last frame and slowly zooms in until the audio ends
     move_seconds = min(MAX_VIDEO_SECONDS, audio_seconds)
     slow_speed = raw_seconds / move_seconds
 
@@ -272,30 +279,11 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
 
     total_output_frames = int(audio_seconds * FRAMES_PER_SECOND)
 
-    # For the loop transition: how far every pixel is from the middle of its halftone dot (made once),
-    # and how far across the screen each column is (0 at the left edge, 1 at the right)
-    dot_distance = video_effects_generator.get_screen_distance(OUTPUT_WIDTH, OUTPUT_HEIGHT, LOOP_DOT_SPACING, LOOP_DOT_ANGLE)
-    screen_x_fraction = np.tile(np.linspace(0, 1, OUTPUT_WIDTH, dtype=np.float32), (OUTPUT_HEIGHT, 1))
-    previous_frame = None
-    outgoing_frame = None
-    loop_transition_start = -1
-
     for frame_number in range(total_output_frames):
         seconds_so_far = frame_number / FRAMES_PER_SECOND
 
-        # Work out where in the raw video we are (in frames, e.g. 41.3 = a bit after frame 41). The % wraps it back to the start to loop
-        raw_position = (slow_speed * seconds_so_far % raw_seconds) * FRAMES_PER_SECOND
-
-        # The loop went back to the start: restart the decoder so it reads the video from its first frame again
-        if int(raw_position) < raw_frame_number:
-            decoder.kill()
-            decoder = start_decoder(raw_video_path, raw_seconds)
-            raw_frame_number = 0
-            raw_frame = read_frame(decoder)
-            next_raw_frame = read_frame(decoder)
-            # Keep the last frame before the loop so the halftone transition can cover it with the restarted video
-            outgoing_frame = previous_frame
-            loop_transition_start = seconds_so_far
+        # Work out where in the raw video we are (in frames, e.g. 41.3 = a bit after frame 41). It stops at the end of the video (the freeze)
+        raw_position = min(slow_speed * seconds_so_far, raw_seconds) * FRAMES_PER_SECOND
 
         # Step forward to the frame we need
         while raw_frame_number < int(raw_position) and next_raw_frame is not None:
@@ -310,18 +298,10 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption)
             blend_amount = raw_position - int(raw_position)
             frame = raw_frame * (1 - blend_amount) + next_raw_frame * blend_amount
 
-        # Remember this frame in case the next one starts a loop
-        previous_frame = frame
-
-        # Loop transition: halftone dots grow from left to right, showing the restarted video inside them,
-        # until they join and the old last frame is gone
-        transition_progress = (seconds_so_far - loop_transition_start) / LOOP_TRANSITION_SECONDS
-        if outgoing_frame is not None and transition_progress < 1:
-            # the sweep: columns on the left get full dots first, the right side catches up as the progress reaches 1
-            dot_coverage = np.clip(transition_progress * 2 - screen_x_fraction, 0, 1)
-            # 0.72 * sqrt(coverage) is the dot radius, at full coverage the dots touch and fill the whole screen
-            inside_dot = dot_distance < 0.72 * np.sqrt(dot_coverage)
-            frame = np.where(inside_dot[:, :, None], frame, outgoing_frame)
+        # Frozen on the last frame: slowly zoom in toward the focal point until the audio ends
+        seconds_frozen = seconds_so_far - move_seconds
+        if seconds_frozen > 0:
+            frame = zoom_toward_point(frame, 1 + FREEZE_ZOOM_PER_SECOND * seconds_frozen, focal_x, focal_y)
 
         # Real photo: fades in, grows slowly, fades out. The background dims while it shows.
         if framed_photo is not None:
@@ -392,7 +372,13 @@ for image_path in image_paths:
         print("Skipping scene", scene_number, "- no raw video in", raw_videos_folder)
         continue
 
+    # The focal point is a pixel of the scene image, so scale it to the 1080p output size
+    scene_image_height, scene_image_width = cv2.imread(image_path).shape[:2]
+    scene_focal_point = focal_coords["scene_" + scene_number]
+    focal_x = scene_focal_point["x"] * OUTPUT_WIDTH / scene_image_width
+    focal_y = scene_focal_point["y"] * OUTPUT_HEIGHT / scene_image_height
+
     print("Making", final_video_path, "with real photo" if photo_path else "without real photo")
-    make_clip(raw_video_path, audio_files[0], final_video_path, photo_path, caption)
+    make_clip(raw_video_path, audio_files[0], final_video_path, photo_path, caption, focal_x, focal_y)
 
 print("Done! Clips saved in", clips_folder)

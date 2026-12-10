@@ -10,6 +10,7 @@
 # TO RUN (from the documentary-content folder): python src/blender_scene_renderer.py <doc_name>
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -233,7 +234,9 @@ for scene_position, scene_number in enumerate(render_scene_numbers, start=1):
     else:
         # "-- video <path>" tells the scene script to render the whole video instead of the middle still
         # --python-exit-code 1 makes Blender report a failure if the scene script has an error
-        print("Rendering the video for " + scene_name + " with Blender", flush=True)
+        # The scene length matches the narration, rounded up to whole frames
+        total_frames = math.ceil(get_media_seconds(audio_files[0]) * frames_per_second)
+        print("Rendering the video for " + scene_name + " with Blender: " + str(total_frames) + " frames", flush=True)
         subprocess.run([blender_path, "--background", "--python-exit-code", "1", "--python", script_path, "--", "video", unfinished_video_path], check=True)
         # The render succeeded, so give the video its real name
         os.rename(unfinished_video_path, raw_video_path)
