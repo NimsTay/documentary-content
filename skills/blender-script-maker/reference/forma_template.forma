@@ -1,0 +1,243 @@
+# Downtown Philadelphia street in the early 1960s (units: meters, Z is up, +Y runs away from the camera)
+# The street is 16 m wide (x from -8 to 8), sidewalks are 5 m wide, stone buildings stand behind both sidewalks
+# The camera is at about (-2.5, 0, 1.7) behind the officer, who stands at (-3, 3.5)
+# Every body part is its own named part, so each one can get its own material in Blender
+
+# ---------- helper outlines used by loft ----------
+
+# Round outline with 16 points, used for bodies, arms, legs and heads
+def ring(cx, cy, rx, ry) = [(cx + rx * cos(2 * pi * k / 16), cy + ry * sin(2 * pi * k / 16)) for k in range(16)]
+
+# Rectangle with cut corners and 8 points, used for cars, buildings and lamp heads (Blender rounds it with subdivision)
+def rrect(cx, cy, hx, hy, c) = [(cx + hx - c, cy - hy), (cx + hx, cy - hy + c), (cx + hx, cy + hy - c), (cx + hx - c, cy + hy), (cx - hx + c, cy + hy), (cx - hx, cy + hy - c), (cx - hx, cy - hy + c), (cx - hx + c, cy - hy)]
+
+# ---------- peaked police cap (worn by the Mixamo officer character) ----------
+
+# Peaked cap: snug band, then a crown that flares out wider at the top
+def officer_cap(ox, oy, h) = loft([(h * 0.905, ring(ox, oy, 0.095, 0.105)), (h * 0.93, ring(ox, oy, 0.115, 0.125)), (h * 0.96, ring(ox, oy, 0.13, 0.14)), (h * 0.985, ring(ox, oy, 0.125, 0.135)), (h * 0.995, ring(ox, oy, 0.085, 0.095))])
+  | mat("cap_wool", color=(0.05, 0.05, 0.06), roughness=0.9)
+
+# ---------- 1960s sedan ----------
+
+# Long low hull up to the beltline
+def car_body(cx, cy, paint_name, paint_color) = loft([(0.30, rrect(cx, cy, 0.85, 2.60, 0.45)), (0.55, rrect(cx, cy, 0.95, 2.65, 0.40)), (0.85, rrect(cx, cy, 0.96, 2.60, 0.40)), (0.95, rrect(cx, cy, 0.93, 2.50, 0.40))])
+  | mat(paint_name, color=paint_color, metallic=0.4, roughness=0.2)
+
+# Rounded glass greenhouse above the beltline
+def car_greenhouse(cx, cy) = loft([(0.93, rrect(cx, cy - 0.25, 0.82, 1.75, 0.40)), (1.20, rrect(cx, cy - 0.30, 0.76, 1.50, 0.40)), (1.40, rrect(cx, cy - 0.35, 0.68, 1.20, 0.40))])
+  | mat("car_glass", color=(0.03, 0.03, 0.04), metallic=0.1, roughness=0.05)
+
+# Painted roof panel on top of the glass
+def car_roof(cx, cy, paint_name, paint_color) = loft([(1.38, rrect(cx, cy - 0.35, 0.69, 1.22, 0.40)), (1.44, rrect(cx, cy - 0.35, 0.66, 1.12, 0.40)), (1.47, rrect(cx, cy - 0.35, 0.55, 0.95, 0.35))])
+  | mat(paint_name, color=paint_color, metallic=0.4, roughness=0.2)
+
+# Tail fin on the rear fender (the rear faces the camera), side is -1 for left and 1 for right
+def car_fin(cx, cy, side, paint_name, paint_color) = loft([(0.85, rrect(cx + side * 0.82, cy - 2.2, 0.06, 0.35, 0.03)), (1.05, rrect(cx + side * 0.82, cy - 2.3, 0.05, 0.30, 0.03)), (1.18, rrect(cx + side * 0.82, cy - 2.45, 0.03, 0.15, 0.02))])
+  | mat(paint_name, color=paint_color, metallic=0.4, roughness=0.2)
+
+# Heavy chrome bumper, end is 1 for the front and -1 for the rear
+def car_bumper(cx, cy, end) = loft([(0.34, rrect(cx, cy + end * 2.68, 0.98, 0.10, 0.05)), (0.50, rrect(cx, cy + end * 2.70, 1.00, 0.12, 0.06)), (0.58, rrect(cx, cy + end * 2.66, 0.95, 0.09, 0.05))])
+  | mat("chrome", color=(0.8, 0.8, 0.82), metallic=1.0, roughness=0.08)
+
+# Four black rubber tires
+def car_tires(cx, cy) = cyl(0.36, 0.24, segs=28, axis=x)
+  | move(cx - 0.86, cy - 1.65, 0.36)
+  | add(cyl(0.36, 0.24, segs=28, axis=x), at=[(cx + 0.86, cy - 1.65, 0.36), (cx - 0.86, cy + 1.65, 0.36), (cx + 0.86, cy + 1.65, 0.36)])
+  | mat("tire_rubber", color=(0.02, 0.02, 0.02), roughness=0.9)
+
+# White sidewall rings on the tires
+def car_whitewalls(cx, cy) = cyl(0.27, 0.25, segs=28, axis=x)
+  | move(cx - 0.86, cy - 1.65, 0.36)
+  | add(cyl(0.27, 0.25, segs=28, axis=x), at=[(cx + 0.86, cy - 1.65, 0.36), (cx - 0.86, cy + 1.65, 0.36), (cx + 0.86, cy + 1.65, 0.36)])
+  | mat("whitewall", color=(0.8, 0.8, 0.78), roughness=0.8)
+
+# Chrome hubcaps
+def car_hubcaps(cx, cy) = cyl(0.15, 0.27, segs=24, axis=x)
+  | move(cx - 0.86, cy - 1.65, 0.36)
+  | add(cyl(0.15, 0.27, segs=24, axis=x), at=[(cx + 0.86, cy - 1.65, 0.36), (cx - 0.86, cy + 1.65, 0.36), (cx + 0.86, cy + 1.65, 0.36)])
+  | mat("chrome", color=(0.8, 0.8, 0.82), metallic=1.0, roughness=0.08)
+
+# ---------- buildings ----------
+
+# Stone building body behind the sidewalk, side is -1 for the left and 1 for the right
+# Tall ground floor display window openings and four floors of deep recessed windows are cut into the street face
+def building_shell(side) = box(12.0, 40.0, 22.0)
+  | move(side * 19, 20, 11)
+  | cut(box(1.0, 3.2, 3.0), at=[(side * 13, 2.5 + 4 * i, 1.9) for i in range(10)])
+  | cut(box(1.0, 2.0, 2.4), at=[(side * 13, 2.5 + 4 * i, 7.0) for i in range(10)])
+  | cut(box(1.0, 2.0, 2.4), at=[(side * 13, 2.5 + 4 * i, 11.4) for i in range(10)])
+  | cut(box(1.0, 2.0, 2.4), at=[(side * 13, 2.5 + 4 * i, 15.8) for i in range(10)])
+  | cut(box(1.0, 2.0, 2.4), at=[(side * 13, 2.5 + 4 * i, 20.0) for i in range(10)])
+  | mat("limestone", color=(0.55, 0.53, 0.5), roughness=0.9)
+
+# Carved cornice: stepped rings that stick out further toward the street as they go up
+def building_cornice(side) = loft([(21.4, rrect(side * 18.8, 20, 6.2, 20.3, 0.1)), (21.8, rrect(side * 18.6, 20, 6.6, 20.3, 0.1)), (22.2, rrect(side * 18.4, 20, 7.0, 20.3, 0.1)), (22.5, rrect(side * 18.7, 20, 6.4, 20.3, 0.1))])
+  | mat("limestone", color=(0.55, 0.53, 0.5), roughness=0.9)
+
+# Sloped canvas awning over the ground floor display windows
+def building_awning(side) = loft([(3.8, rrect(side * 12.1, 20, 0.9, 19.0, 0.1)), (4.15, rrect(side * 12.45, 20, 0.55, 19.0, 0.08)), (4.5, rrect(side * 12.85, 20, 0.15, 19.0, 0.05))])
+  | mat("awning_canvas", color=(0.45, 0.45, 0.43), roughness=0.9)
+
+# Blank glass set deep inside the window openings of one floor
+def window_panes(side, floor_z, pane_height, pane_width) = box(0.05, pane_width, pane_height)
+  | move(side * 13.4, 2.5, floor_z)
+  | add(box(0.05, pane_width, pane_height), at=[(side * 13.4, 2.5 + 4 * i, floor_z) for i in range(1, 10)])
+  | mat("window_glass", color=(0.04, 0.04, 0.05), metallic=0.2, roughness=0.08)
+
+# ---------- street furniture ----------
+
+# Cast iron manhole cover with a raised rim, made on a lathe
+def manhole(mx, my) = revolve([(0.45, 0.0), (0.45, 0.03), (0.40, 0.045), (0.38, 0.05), (0.1, 0.05)], segs=32)
+  | move(mx, my, 0)
+  | mat("manhole_iron", color=(0.08, 0.08, 0.08), metallic=0.8, roughness=0.6)
+
+# Fire hydrant (replaced by a Poly Haven model in Blender when one is found): lathe-turned body and side nozzles
+def hydrant_body(hx, hy) = revolve([(0.14, 0.0), (0.14, 0.06), (0.11, 0.08), (0.11, 0.55), (0.14, 0.58), (0.14, 0.62), (0.10, 0.66), (0.09, 0.72), (0.05, 0.78)], segs=24)
+  | move(hx, hy, 0.15)
+  | mat("hydrant_paint", color=(0.4, 0.4, 0.4), roughness=0.5)
+
+def hydrant_nozzles(hx, hy) = cyl(0.06, 0.5, segs=16, axis=x)
+  | move(hx, hy, 0.60)
+  | mat("hydrant_paint", color=(0.4, 0.4, 0.4), roughness=0.5)
+
+# Street lamp (replaced by a Poly Haven model in Blender when one is found): tapered pole, arm curving over the street, lamp head
+def lamp_pole(lamp_x, lamp_y) = cone(0.11, 0.06, 6.0)
+  | move(lamp_x, lamp_y, 3.15)
+  | mat("lamp_steel", color=(0.12, 0.12, 0.13), metallic=0.9, roughness=0.5)
+
+# Arm for lamps on the right sidewalk, bending toward -X
+def lamp_arm_right(lamp_x, lamp_y) = arc_tube(center=(lamp_x - 0.9, lamp_y, 6.15), rx=0.9, rz=0.7, start=0, end=90, r=0.05)
+  | mat("lamp_steel", color=(0.12, 0.12, 0.13), metallic=0.9, roughness=0.5)
+
+# Arm for lamps on the left sidewalk, bending toward +X
+def lamp_arm_left(lamp_x, lamp_y) = arc_tube(center=(lamp_x + 0.9, lamp_y, 6.15), rx=0.9, rz=0.7, start=90, end=180, r=0.05)
+  | mat("lamp_steel", color=(0.12, 0.12, 0.13), metallic=0.9, roughness=0.5)
+
+# Lamp head hanging at the end of the arm, side is -1 for the left sidewalk and 1 for the right
+def lamp_head(lamp_x, lamp_y, side) = loft([(6.55, rrect(lamp_x - side * 1.0, lamp_y, 0.14, 0.32, 0.06)), (6.68, rrect(lamp_x - side * 1.0, lamp_y, 0.17, 0.36, 0.07)), (6.82, rrect(lamp_x - side * 1.0, lamp_y, 0.11, 0.24, 0.05))])
+  | mat("lamp_glass", color=(0.7, 0.7, 0.68), roughness=0.3)
+
+# ---------- ground ----------
+
+# Asphalt road 16 m wide, top surface at z = 0
+road = box(16.0, 40.0, 0.1)
+  | move(0, 20, -0.05)
+  | mat("asphalt", color=(0.12, 0.12, 0.13), roughness=0.9)
+
+# Raised stone sidewalks on both sides
+left_sidewalk = box(5.0, 40.0, 0.15)
+  | bevel(top_rim, 0.02)
+  | move(-10.5, 20, 0.075)
+  | mat("limestone_pavement", color=(0.45, 0.45, 0.46), roughness=0.95)
+
+right_sidewalk = box(5.0, 40.0, 0.15)
+  | bevel(top_rim, 0.02)
+  | move(10.5, 20, 0.075)
+  | mat("limestone_pavement", color=(0.45, 0.45, 0.46), roughness=0.95)
+
+# Irregular asphalt repair patches, thin flat shapes on the road
+patch_1 = extrude2d([(-4.0, 9.0), (-1.5, 8.5), (-0.8, 11.0), (-3.5, 12.0)], 0.0, 0.012)
+  | mat("asphalt_patch", color=(0.08, 0.08, 0.09), roughness=0.8)
+patch_2 = extrude2d([(2.0, 15.0), (4.5, 14.2), (5.2, 17.0), (3.0, 18.0), (1.8, 16.5)], 0.0, 0.012)
+  | mat("asphalt_patch", color=(0.08, 0.08, 0.09), roughness=0.8)
+patch_3 = extrude2d([(-2.5, 20.0), (-0.5, 19.5), (0.2, 22.5), (-2.0, 23.0)], 0.0, 0.012)
+  | mat("asphalt_patch", color=(0.08, 0.08, 0.09), roughness=0.8)
+patch_4 = extrude2d([(4.0, 24.0), (6.5, 23.5), (6.8, 26.5), (4.5, 27.0)], 0.0, 0.012)
+  | mat("asphalt_patch", color=(0.08, 0.08, 0.09), roughness=0.8)
+
+# Building across the end of the street, closing the view
+far_building = box(40.0, 3.0, 24.0)
+  | move(0, 41.5, 12)
+  | mat("backdrop_brick", color=(0.4, 0.38, 0.36), roughness=0.95)
+
+# ---------- street furniture placement ----------
+
+manhole_1 = manhole(-3.0, 13.0)
+manhole_2 = manhole(3.5, 19.5)
+manhole_3 = manhole(-4.0, 27.0)
+
+hydrant_1_body = hydrant_body(8.6, 8.0)
+hydrant_1_nozzles = hydrant_nozzles(8.6, 8.0)
+
+lamp_1_pole = lamp_pole(-8.5, 10.0)
+lamp_1_arm = lamp_arm_left(-8.5, 10.0)
+lamp_1_head = lamp_head(-8.5, 10.0, -1)
+lamp_2_pole = lamp_pole(-8.5, 24.0)
+lamp_2_arm = lamp_arm_left(-8.5, 24.0)
+lamp_2_head = lamp_head(-8.5, 24.0, -1)
+lamp_3_pole = lamp_pole(8.5, 16.0)
+lamp_3_arm = lamp_arm_right(8.5, 16.0)
+lamp_3_head = lamp_head(8.5, 16.0, 1)
+lamp_4_pole = lamp_pole(8.5, 30.0)
+lamp_4_arm = lamp_arm_right(8.5, 30.0)
+lamp_4_head = lamp_head(8.5, 30.0, 1)
+
+# ---------- buildings ----------
+
+left_building = building_shell(-1)
+left_cornice = building_cornice(-1)
+left_awning = building_awning(-1)
+left_panes_floor_1 = window_panes(-1, 1.9, 3.0, 3.2)
+left_panes_floor_2 = window_panes(-1, 7.0, 2.4, 2.0)
+left_panes_floor_3 = window_panes(-1, 11.4, 2.4, 2.0)
+left_panes_floor_4 = window_panes(-1, 15.8, 2.4, 2.0)
+left_panes_floor_5 = window_panes(-1, 20.0, 2.4, 2.0)
+
+right_building = building_shell(1)
+right_cornice = building_cornice(1)
+right_awning = building_awning(1)
+right_panes_floor_1 = window_panes(1, 1.9, 3.0, 3.2)
+right_panes_floor_2 = window_panes(1, 7.0, 2.4, 2.0)
+right_panes_floor_3 = window_panes(1, 11.4, 2.4, 2.0)
+right_panes_floor_4 = window_panes(1, 15.8, 2.4, 2.0)
+right_panes_floor_5 = window_panes(1, 20.0, 2.4, 2.0)
+
+# ---------- police cap on the officer, who stands in the left third 3.5 m from the camera ----------
+
+officer_cap_part = officer_cap(-3.0, 3.5, 1.85)
+
+# ---------- four sedans in the center lane, bumper to bumper, centers from 6 m to 22 m ----------
+
+car_1_body = car_body(0, 6.0, "car_paint_dark", (0.05, 0.05, 0.06))
+car_1_greenhouse = car_greenhouse(0, 6.0)
+car_1_roof = car_roof(0, 6.0, "car_paint_dark", (0.05, 0.05, 0.06))
+car_1_fin_left = car_fin(0, 6.0, -1, "car_paint_dark", (0.05, 0.05, 0.06))
+car_1_fin_right = car_fin(0, 6.0, 1, "car_paint_dark", (0.05, 0.05, 0.06))
+car_1_bumper_front = car_bumper(0, 6.0, 1)
+car_1_bumper_rear = car_bumper(0, 6.0, -1)
+car_1_tires = car_tires(0, 6.0)
+car_1_whitewalls = car_whitewalls(0, 6.0)
+car_1_hubcaps = car_hubcaps(0, 6.0)
+
+car_2_body = car_body(0, 11.33, "car_paint_mid", (0.2, 0.2, 0.21))
+car_2_greenhouse = car_greenhouse(0, 11.33)
+car_2_roof = car_roof(0, 11.33, "car_paint_mid", (0.2, 0.2, 0.21))
+car_2_fin_left = car_fin(0, 11.33, -1, "car_paint_mid", (0.2, 0.2, 0.21))
+car_2_fin_right = car_fin(0, 11.33, 1, "car_paint_mid", (0.2, 0.2, 0.21))
+car_2_bumper_front = car_bumper(0, 11.33, 1)
+car_2_bumper_rear = car_bumper(0, 11.33, -1)
+car_2_tires = car_tires(0, 11.33)
+car_2_whitewalls = car_whitewalls(0, 11.33)
+car_2_hubcaps = car_hubcaps(0, 11.33)
+
+car_3_body = car_body(0, 16.67, "car_paint_light", (0.45, 0.45, 0.46))
+car_3_greenhouse = car_greenhouse(0, 16.67)
+car_3_roof = car_roof(0, 16.67, "car_paint_light", (0.45, 0.45, 0.46))
+car_3_fin_left = car_fin(0, 16.67, -1, "car_paint_light", (0.45, 0.45, 0.46))
+car_3_fin_right = car_fin(0, 16.67, 1, "car_paint_light", (0.45, 0.45, 0.46))
+car_3_bumper_front = car_bumper(0, 16.67, 1)
+car_3_bumper_rear = car_bumper(0, 16.67, -1)
+car_3_tires = car_tires(0, 16.67)
+car_3_whitewalls = car_whitewalls(0, 16.67)
+car_3_hubcaps = car_hubcaps(0, 16.67)
+
+car_4_body = car_body(0, 22.0, "car_paint_dark", (0.05, 0.05, 0.06))
+car_4_greenhouse = car_greenhouse(0, 22.0)
+car_4_roof = car_roof(0, 22.0, "car_paint_dark", (0.05, 0.05, 0.06))
+car_4_fin_left = car_fin(0, 22.0, -1, "car_paint_dark", (0.05, 0.05, 0.06))
+car_4_fin_right = car_fin(0, 22.0, 1, "car_paint_dark", (0.05, 0.05, 0.06))
+car_4_bumper_front = car_bumper(0, 22.0, 1)
+car_4_bumper_rear = car_bumper(0, 22.0, -1)
+car_4_tires = car_tires(0, 22.0)
+car_4_whitewalls = car_whitewalls(0, 22.0)
+car_4_hubcaps = car_hubcaps(0, 22.0)
