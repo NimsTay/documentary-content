@@ -1,0 +1,92 @@
+// Goes through every scene image one by one so you can pick its animator: parallax, video (Krea) or threejs
+// The picks are saved to inputs/<doc>/animation_scenes_type.json, which the later steps need
+import { useState } from "react";
+import { getFileUrl, postJson } from "../api.js";
+
+// The three animators and the key each one uses in animation_scenes_type.json
+const animatorChoices = [
+  { animatorKey: "parallax", label: "Parallax" },
+  { animatorKey: "video", label: "Video (Krea)" },
+  { animatorKey: "threejs", label: "Three.js" },
+];
+
+// Turns a saved animation_scenes_type.json into { sceneNumber: animatorKey }
+function getSavedPicks(animationScenes) {
+  const savedPicks = {};
+  if (!animationScenes) {
+    return savedPicks;
+  }
+  for (const animatorChoice of animatorChoices) {
+    for (const sceneEntry of animationScenes[animatorChoice.animatorKey] || []) {
+      savedPicks[parseInt(String(sceneEntry).replace("scene_", ""))] = animatorChoice.animatorKey;
+    }
+  }
+  return savedPicks;
+}
+
+export default function AnimationTypePicker({ docName, scenes, animationScenes, onSaved }) {
+  // { sceneNumber: animatorKey } for every scene picked so far, starting from what is already saved
+  const [picksBySceneNumber, setPicksBySceneNumber] = useState(getSavedPicks(animationScenes));
+  // The scene shown in the big viewer
+  const [currentSceneIndex, setCurrentSceneIndex] = useState(0);
+  const [saveMessage, setSaveMessage] = useState("");
+
+  const currentScene = scenes[currentSceneIndex];
+  const pickedCount = scenes.filter((scene) => picksBySceneNumber[scene.sceneNumber]).length;
+  const allScenesPicked = pickedCount === scenes.length;
+
+  // Pick the animator for the current scene, then move on to the next scene
+  function pickAnimator(animatorKey) {
+    setPicksBySceneNumber({ ...picksBySceneNumber, [currentScene.sceneNumber]: animatorKey });
+    setSaveMessage("");
+    if (currentSceneIndex < scenes.length - 1) {
+      setCurrentSceneIndex(currentSceneIndex + 1);
+    }
+  }
+
+  // Save the picks as lists of scene numbers per animator, e.g. { parallax: [2, 5], video: [1], threejs: [3] }
+  function savePicks() {
+    const scenesByAnimator = { parallax: [], video: [], threejs: [] };
+    for (const scene of scenes) {
+      scenesByAnimator[picksBySceneNumber[scene.sceneNumber]].push(scene.sceneNumber);
+    }
+    postJson("/api/docs/" + docName + "/animation-scenes", scenesByAnimator).then(() => {
+      setSaveMessage("Saved animation_scenes_type.json");
+      onSaved();
+    });
+  }
+
+  return (
+    <div>
+      <div className="viewer">
+        <img className="viewer-image" src={getFileUrl("images", docName, currentScene.imageFile)} />
+        <div className="viewer-side">
+          <h3>Scene {currentScene.sceneNumber} ({currentSceneIndex + 1} / {scenes.length})</h3>
+          <p className="script-text">{currentScene.scriptText}</p>
+          {animatorChoices.map((animatorChoice) => (
+            <button key={animatorChoice.animatorKey} className={picksBySceneNumber[currentScene.sceneNumber] === animatorChoice.animatorKey ? "choice picked" : "choice"} onClick={() => pickAnimator(animatorChoice.animatorKey)}>
+              {animatorChoice.label}
+            </button>
+          ))}
+          <div className="nav-row">
+            <button disabled={currentSceneIndex === 0} onClick={() => setCurrentSceneIndex(currentSceneIndex - 1)}>◀ Prev</button>
+            <button disabled={currentSceneIndex === scenes.length - 1} onClick={() => setCurrentSceneIndex(currentSceneIndex + 1)}>Next ▶</button>
+          </div>
+        </div>
+      </div>
+
+      {/* Small strip of every scene with its pick, click one to jump to it */}
+      <div className="pick-strip">
+        {scenes.map((scene, sceneIndex) => (
+          <div key={scene.sceneNumber} className={sceneIndex === currentSceneIndex ? "pick-chip current" : "pick-chip"} onClick={() => setCurrentSceneIndex(sceneIndex)}>
+            {scene.sceneNumber}: {picksBySceneNumber[scene.sceneNumber] || "—"}
+          </div>
+        ))}
+      </div>
+
+      <p>{pickedCount} / {scenes.length} scenes picked</p>
+      <button disabled={!allScenesPicked} onClick={savePicks}>Save animation_scenes_type.json</button>
+      <span className="save-message">{saveMessage}</span>
+    </div>
+  );
+}
