@@ -1,7 +1,15 @@
 // Shows the state of one running step: its status, a progress bar (when there is a count of files to make) and its printed log
-export default function JobProgress({ job, doneCount, totalCount }) {
+import type { Job } from "../types";
+
+type JobProgressProps = {
+  job?: Job;
+  doneCount?: number;
+  totalCount?: number;
+};
+
+export default function JobProgress({ job, doneCount = 0, totalCount = 0 }: JobProgressProps) {
   // Show a progress bar only when we know how many files the step has to make
-  const hasProgressBar = totalCount !== undefined && totalCount > 0;
+  const hasProgressBar = totalCount > 0;
   const progressPercent = hasProgressBar ? Math.round((doneCount / totalCount) * 100) : 0;
 
   return (

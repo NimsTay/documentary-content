@@ -1,8 +1,14 @@
 // Plays the narration clip of one scene at a time (audio/<doc>/scene_N.mp3) with its script, and moves to the next or previous scene
 import { useState } from "react";
-import { getFileUrl } from "../api.js";
+import { getFileUrl } from "../api";
+import type { Scene } from "../types";
 
-export default function NarrationPlayer({ docName, scenes }) {
+type NarrationPlayerProps = {
+  docName: string;
+  scenes: Scene[];
+};
+
+export default function NarrationPlayer({ docName, scenes }: NarrationPlayerProps) {
   // Only scenes whose audio has been made can be played
   const scenesWithAudio = scenes.filter((scene) => scene.audioFile);
   const [currentSceneIndex, setCurrentSceneIndex] = useState(0);
@@ -30,7 +36,7 @@ export default function NarrationPlayer({ docName, scenes }) {
       {currentScene.imageFile && <img className="narration-image" src={getFileUrl("images", docName, currentScene.imageFile)} />}
       <p className="script-text">{currentScene.scriptText}</p>
       {/* key makes the player load the new clip when the scene changes */}
-      <audio key={currentScene.audioFile} src={getFileUrl("audio", docName, currentScene.audioFile)} controls autoPlay={safeSceneIndex > 0} onEnded={handleAudioEnded} />
+      <audio key={currentScene.audioFile} src={getFileUrl("audio", docName, currentScene.audioFile!)} controls autoPlay={safeSceneIndex > 0} onEnded={handleAudioEnded} />
       <div className="nav-row">
         <button disabled={safeSceneIndex === 0} onClick={() => setCurrentSceneIndex(safeSceneIndex - 1)}>◀ Prev scene</button>
         <button disabled={safeSceneIndex === scenesWithAudio.length - 1} onClick={() => setCurrentSceneIndex(safeSceneIndex + 1)}>Next scene ▶</button>

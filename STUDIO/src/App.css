@@ -395,3 +395,28 @@ a {
   border-radius: 6px;
   background: #000;
 }
+
+/* Buttons that switch between the studio steps and the real photos page */
+.page-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+/* Editable link, credit and caption fields of one real photo suggestion */
+.real-photo-option label {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.real-photo-option input,
+.real-photo-option textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.error-message {
+  color: #e5484d;
+}

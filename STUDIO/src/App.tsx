@@ -1,16 +1,18 @@
 // Main page of video-studio: one module per step of the documentary pipeline, in the order they run
 // The page asks the server for the doc's status every few seconds, and each module unlocks when the steps before it are done
 import { useEffect, useState } from "react";
-import { getJson, postJson, getFileUrl } from "./api.js";
-import StepSection from "./components/StepSection.jsx";
-import JobProgress from "./components/JobProgress.jsx";
-import SkillOutputs from "./components/SkillOutputs.jsx";
-import ImageGallery from "./components/ImageGallery.jsx";
-import AnimationTypePicker from "./components/AnimationTypePicker.jsx";
-import FocalPointPicker from "./components/FocalPointPicker.jsx";
-import NarrationPlayer from "./components/NarrationPlayer.jsx";
-import RealPhotosPicker from "./components/RealPhotosPicker.jsx";
-import VideoGallery from "./components/VideoGallery.jsx";
+import { getJson, postJson, getFileUrl } from "./api";
+import type { DocStatus, AnimatorKey } from "./types";
+import StepSection from "./components/StepSection";
+import JobProgress from "./components/JobProgress";
+import SkillOutputs from "./components/SkillOutputs";
+import NarrativeViewer from "./components/NarrativeViewer";
+import ImageGallery from "./components/ImageGallery";
+import AnimationTypePicker from "./components/AnimationTypePicker";
+import FocalPointPicker from "./components/FocalPointPicker";
+import NarrationPlayer from "./components/NarrationPlayer";
+import RealPhotosPicker from "./components/RealPhotosPicker";
+import VideoGallery from "./components/VideoGallery";
 
 // How often the page asks the server for the latest status
 const statusRefreshMilliseconds = 3000;
@@ -22,11 +24,20 @@ export default function App() {
   // The story description sent to /documentary-storyboard
   const [storyDescription, setStoryDescription] = useState("");
   // Everything the server knows about this doc (see /api/docs/:docName/status in server.js)
-  const [docStatus, setDocStatus] = useState(null);
+  const [docStatus, setDocStatus] = useState<DocStatus | null>(null);
+  // Message shown when the server could not give the doc's status, empty when there is no problem
+  const [docStatusError, setDocStatusError] = useState("");
+  // Which page is shown: "studio" (all the steps) or "realPhotos" (pick the real photo of each scene)
+  const [currentPage, setCurrentPage] = useState<"studio" | "realPhotos">("studio");
 
   // Ask the server for the status right away and then every few seconds
   function refreshStatus() {
-    getJson("/api/docs/" + docName + "/status").then(setDocStatus);
+    getJson<DocStatus>("/api/docs/" + docName + "/status")
+      .then((status) => {
+        setDocStatus(status);
+        setDocStatusError("");
+      })
+      .catch((error: Error) => setDocStatusError("Could not load the doc status: " + error.message));
   }
   useEffect(() => {
     if (docName === "") {
@@ -38,7 +49,7 @@ export default function App() {
   }, [docName]);
 
   // Starts one pipeline step on the server, e.g. startStep("images")
-  function startStep(stepName, body) {
+  function startStep(stepName: string, body?: object) {
     postJson("/api/docs/" + docName + "/" + stepName, body).then(refreshStatus);
   }
 
@@ -47,7 +58,8 @@ export default function App() {
     <div className="doc-name-box">
       <h1>Video Studio</h1>
       <input placeholder="doc name, e.g. elec" value={docNameInput} onChange={(event) => setDocNameInput(event.target.value.trim())} />
-      <button onClick={() => { setDocStatus(null); setDocName(docNameInput); }}>Open</button>
+      <button onClick={() => { setDocStatus(null); setDocStatusError(""); setDocName(docNameInput); }}>Open</button>
+      {docStatusError !== "" && <p className="error-message">{docStatusError}</p>}
     </div>
   );
 
@@ -62,7 +74,7 @@ export default function App() {
   const imagesDoneCount = scenes.filter((scene) => scene.imageFile).length;
   const audioDoneCount = scenes.filter((scene) => scene.audioFile).length;
   const allSkillOutputsExist = docStatus.skillOutputs.every((skillOutput) => skillOutput.outputExists);
-  const realImageSuggestionsExist = docStatus.skillOutputs.find((skillOutput) => skillOutput.outputFileName === "real_images_suggestions.md").outputExists;
+  const realImageSuggestionsExist = docStatus.skillOutputs.find((skillOutput) => skillOutput.outputFileName === "real_images_suggestions.md")!.outputExists;
   const allImagesDone = sceneCount > 0 && imagesDoneCount === sceneCount;
   const allAudioDone = sceneCount > 0 && audioDoneCount === sceneCount;
 
@@ -76,13 +88,13 @@ export default function App() {
   const focalPointsDone = allImagesDone && scenes.every((scene) => focalCoords["scene_" + scene.sceneNumber]);
 
   // Scene numbers for each animator (the json can hold 7 or "scene_7"), used for the video progress and galleries
-  function getAnimatorSceneNumbers(animatorKey) {
+  function getAnimatorSceneNumbers(animatorKey: AnimatorKey): number[] {
     if (!animationScenes || !animationScenes[animatorKey]) {
       return [];
     }
-    return animationScenes[animatorKey].map((sceneEntry) => parseInt(String(sceneEntry).replace("scene_", "")));
+    return animationScenes[animatorKey]!.map((sceneEntry) => parseInt(String(sceneEntry).replace("scene_", "")));
   }
-  function getAnimatorScenes(animatorKey) {
+  function getAnimatorScenes(animatorKey: AnimatorKey) {
     const animatorSceneNumbers = getAnimatorSceneNumbers(animatorKey);
     return scenes.filter((scene) => animatorSceneNumbers.includes(scene.sceneNumber));
   }
@@ -97,13 +109,36 @@ export default function App() {
   const clipsDoneCount = scenes.filter((scene) => scene.clipFile).length;
   const allClipsDone = sceneCount > 0 && clipsDoneCount === sceneCount;
 
+  // Buttons to switch pages, the real photos page opens as soon as real_images_suggestions.md exists, so photos can be picked while the scene images are still generating
+  const pageTabs = realImageSuggestionsExist && (
+    <div className="page-tabs">
+      <button disabled={currentPage === "studio"} onClick={() => setCurrentPage("studio")}>Studio steps</button>
+      <button disabled={currentPage === "realPhotos"} onClick={() => setCurrentPage("realPhotos")}>Real photos</button>
+    </div>
+  );
+
+  if (currentPage === "realPhotos" && realImageSuggestionsExist) {
+    return (
+      <div className="page">
+        {docNameBox}
+        {pageTabs}
+        <RealPhotosPicker docName={docName} scenes={scenes} />
+      </div>
+    );
+  }
+
   return (
     <div className="page">
       {docNameBox}
+      {pageTabs}
 
       <StepSection stepNumber={1} title="Storyboard (/documentary-storyboard)" isDone={docStatus.narrativeExists} isLocked={false}>
         {docStatus.narrativeExists ? (
-          <p>narrative.md exists for {docName}, {sceneCount} scenes.</p>
+          <div>
+            <p>narrative.md exists for {docName}, {sceneCount} scenes.</p>
+            {/* Collapsible view of the narrative, shown once step 1 is done */}
+            <NarrativeViewer docName={docName} />
+          </div>
         ) : (
           <div>
             <textarea rows={5} placeholder="Describe the story for the documentary" value={storyDescription} onChange={(event) => setStoryDescription(event.target.value)} />
@@ -145,10 +180,6 @@ export default function App() {
         <button onClick={() => startStep("narration")}>Generate narration</button>
         <JobProgress job={jobs["narration"]} doneCount={audioDoneCount} totalCount={sceneCount} />
         <NarrationPlayer docName={docName} scenes={scenes} />
-      </StepSection>
-
-      <StepSection stepNumber={8} title="Real photos (real_images_suggestions.md)" isDone={false} isLocked={!(allAudioDone && realImageSuggestionsExist)} lockedReason="Needs narration audio and real_images_suggestions.md">
-        <RealPhotosPicker docName={docName} scenes={scenes} />
       </StepSection>
 
       <StepSection stepNumber={9} title="Three.js clips (threejs_scene_renderer.py)" isDone={threejsScenes.length > 0 && threejsScenes.every((scene) => scene.clipFile)} isLocked={videoStepsLocked} lockedReason="Needs narration audio and focal points">

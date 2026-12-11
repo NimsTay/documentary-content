@@ -1,14 +1,20 @@
 // Grid of the finished clips (videos/<doc>/animated_narrated_clips/scene_N.mp4) for one animator, click one to play it in the lightbox
 import { useState } from "react";
-import { getFileUrl } from "../api.js";
-import Lightbox from "./Lightbox.jsx";
+import { getFileUrl } from "../api";
+import type { Scene, LightboxItem } from "../types";
+import Lightbox from "./Lightbox";
 
-export default function VideoGallery({ docName, scenes }) {
+type VideoGalleryProps = {
+  docName: string;
+  scenes: Scene[];
+};
+
+export default function VideoGallery({ docName, scenes }: VideoGalleryProps) {
   // Index of the clip open in the lightbox, or null when it is closed
-  const [openIndex, setOpenIndex] = useState(null);
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
 
   const scenesWithClips = scenes.filter((scene) => scene.clipFile);
-  const lightboxItems = scenesWithClips.map((scene) => ({ url: getFileUrl("videos", docName, "animated_narrated_clips", scene.clipFile), label: "Scene " + scene.sceneNumber }));
+  const lightboxItems: LightboxItem[] = scenesWithClips.map((scene) => ({ url: getFileUrl("videos", docName, "animated_narrated_clips", scene.clipFile!), label: "Scene " + scene.sceneNumber }));
 
   return (
     <div>

@@ -11,9 +11,9 @@ import path from "path";
 import dotenv from "dotenv";
 import { fileURLToPath } from "url";
 
-// video-studio sits next to documentary-content inside documentary_app
+// video-studio (the STUDIO folder) sits inside documentary-content, which is inside documentary_app
 const videoStudioFolder = path.dirname(fileURLToPath(import.meta.url));
-const documentaryAppFolder = path.resolve(videoStudioFolder, "..");
+const documentaryAppFolder = path.resolve(videoStudioFolder, "..", "..");
 const contentFolder = path.join(documentaryAppFolder, "documentary-content");
 
 // The .env with the API keys and the claude token is in documentary_app (same file the python scripts load)
@@ -35,7 +35,7 @@ const childEnvironment = { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: process.env.
 // The 4 skills the orchestrator runs in parallel after the storyboard, with the output file each one makes
 const parallelSkills = [
   { skillName: "/real-image-suggester", outputFileName: "real_images_suggestions.md" },
-  { skillName: "/youtube-thumbnail-prompt", outputFileName: "thumbnail-prompt.txt" },
+  { skillName: "/youtube-thumbnail-prompt", outputFileName: "thumbnail-prompt.md" },
   { skillName: "/titles-json-maker", outputFileName: "titles.json" },
   { skillName: "/model_lookup_suggester", outputFileName: "model_suggestions.md" },
 ];
@@ -69,7 +69,38 @@ function getNoQuestionsNote(docName) {
 
 // Same claude command as build_claude_command in the orchestrator
 function buildClaudeArguments(docName, skillPrompt) {
-  return ["-p", skillPrompt + getNoQuestionsNote(docName), "--allowedTools", claudeAllowedTools];
+  // stream-json (with --verbose) prints every message and tool call as it happens, instead of only the final answer
+  return ["-p", skillPrompt + getNoQuestionsNote(docName), "--allowedTools", claudeAllowedTools, "--output-format", "stream-json", "--verbose"];
+}
+
+// Turns one line of claude's stream-json output into readable log text, or "" for events not worth showing
+function makeClaudeLineReadable(outputLine) {
+  let claudeEvent;
+  try {
+    claudeEvent = JSON.parse(outputLine);
+  } catch {
+    // Not json (for example a plain error message), show it as it is
+    return outputLine;
+  }
+  if (claudeEvent.type === "result") {
+    return "[result] " + claudeEvent.result;
+  }
+  if (claudeEvent.type !== "assistant") {
+    return "";
+  }
+  // An assistant message holds text and tool calls, e.g. "[tool] Write {...}"
+  // Other block types (like "thinking") have no text or tool call to show
+  return claudeEvent.message.content
+    .map((block) => {
+      if (block.type === "text") {
+        return block.text;
+      }
+      if (block.type === "tool_use") {
+        return "[tool] " + block.name + " " + JSON.stringify(block.input).slice(0, 200);
+      }
+      return "";
+    })
+    .join("\n");
 }
 
 // Turns a path relative to documentary-content into a full path
@@ -134,7 +165,17 @@ function startJob(jobName, command, commandArguments, whenFinished) {
     job.logLines.push(...outputChunk.toString().split("\n").filter((line) => line.trim() !== ""));
     job.logLines = job.logLines.slice(-500);
   }
-  childProcess.stdout.on("data", saveOutput);
+
+  // Claude prints one json event per line, and a chunk can end in the middle of a line, so keep the unfinished part for the next chunk
+  let unfinishedClaudeLine = "";
+  function saveClaudeOutput(outputChunk) {
+    const claudeLines = (unfinishedClaudeLine + outputChunk.toString()).split("\n");
+    unfinishedClaudeLine = claudeLines.pop();
+    saveOutput(claudeLines.map(makeClaudeLineReadable).join("\n"));
+  }
+
+  const isClaudeJob = command === claudeCliPath;
+  childProcess.stdout.on("data", isClaudeJob ? saveClaudeOutput : saveOutput);
   childProcess.stderr.on("data", saveOutput);
 
   childProcess.on("close", (exitCode) => {
@@ -176,7 +217,9 @@ function readRealImageSuggestions(docName) {
     if (jsonMatch) {
       // The skill leaves trailing commas like "},\n ]" which JSON.parse refuses, so drop them first
       const cleanedJsonText = jsonMatch[1].replace(/,(\s*[\]}])/g, "$1");
-      const parsedJson = JSON.parse(cleanedJsonText);
+      // The skill sometimes leaves out the outer braces around "scene N": [...], so add them
+      const bracedJsonText = cleanedJsonText.trim().startsWith("{") ? cleanedJsonText : "{" + cleanedJsonText + "}";
+      const parsedJson = JSON.parse(bracedJsonText);
       options = Object.values(parsedJson)[0];
     }
     return { sceneNumber: sceneNumber, options: options };

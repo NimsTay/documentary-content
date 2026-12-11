@@ -1,11 +1,19 @@
 // Full screen viewer for images or videos, with previous / next buttons and arrow keys
 // items is a list of { url, label }, mediaType is "image" or "video"
 import { useEffect } from "react";
+import type { LightboxItem } from "../types";
 
-export default function Lightbox({ items, openIndex, setOpenIndex, mediaType }) {
+type LightboxProps = {
+  items: LightboxItem[];
+  openIndex: number;
+  setOpenIndex: (newIndex: number | null) => void;
+  mediaType: "image" | "video";
+};
+
+export default function Lightbox({ items, openIndex, setOpenIndex, mediaType }: LightboxProps) {
   // Arrow keys move between items, Escape closes
   useEffect(() => {
-    function handleKeyDown(event) {
+    function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "ArrowRight") {
         setOpenIndex(Math.min(openIndex + 1, items.length - 1));
       }

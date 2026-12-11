@@ -1,18 +1,19 @@
 // Goes through every scene image one by one so you can pick its animator: parallax, video (Krea) or threejs
 // The picks are saved to inputs/<doc>/animation_scenes_type.json, which the later steps need
 import { useState } from "react";
-import { getFileUrl, postJson } from "../api.js";
+import { getFileUrl, postJson } from "../api";
+import type { Scene, AnimationScenes, AnimatorKey } from "../types";
 
 // The three animators and the key each one uses in animation_scenes_type.json
-const animatorChoices = [
+const animatorChoices: { animatorKey: AnimatorKey; label: string }[] = [
   { animatorKey: "parallax", label: "Parallax" },
   { animatorKey: "video", label: "Video (Krea)" },
   { animatorKey: "threejs", label: "Three.js" },
 ];
 
 // Turns a saved animation_scenes_type.json into { sceneNumber: animatorKey }
-function getSavedPicks(animationScenes) {
-  const savedPicks = {};
+function getSavedPicks(animationScenes: AnimationScenes | null): Record<number, AnimatorKey> {
+  const savedPicks: Record<number, AnimatorKey> = {};
   if (!animationScenes) {
     return savedPicks;
   }
@@ -24,7 +25,14 @@ function getSavedPicks(animationScenes) {
   return savedPicks;
 }
 
-export default function AnimationTypePicker({ docName, scenes, animationScenes, onSaved }) {
+type AnimationTypePickerProps = {
+  docName: string;
+  scenes: Scene[];
+  animationScenes: AnimationScenes | null;
+  onSaved: () => void;
+};
+
+export default function AnimationTypePicker({ docName, scenes, animationScenes, onSaved }: AnimationTypePickerProps) {
   // { sceneNumber: animatorKey } for every scene picked so far, starting from what is already saved
   const [picksBySceneNumber, setPicksBySceneNumber] = useState(getSavedPicks(animationScenes));
   // The scene shown in the big viewer
@@ -36,7 +44,7 @@ export default function AnimationTypePicker({ docName, scenes, animationScenes, 
   const allScenesPicked = pickedCount === scenes.length;
 
   // Pick the animator for the current scene, then move on to the next scene
-  function pickAnimator(animatorKey) {
+  function pickAnimator(animatorKey: AnimatorKey) {
     setPicksBySceneNumber({ ...picksBySceneNumber, [currentScene.sceneNumber]: animatorKey });
     setSaveMessage("");
     if (currentSceneIndex < scenes.length - 1) {
@@ -46,7 +54,7 @@ export default function AnimationTypePicker({ docName, scenes, animationScenes, 
 
   // Save the picks as lists of scene numbers per animator, e.g. { parallax: [2, 5], video: [1], threejs: [3] }
   function savePicks() {
-    const scenesByAnimator = { parallax: [], video: [], threejs: [] };
+    const scenesByAnimator: Record<AnimatorKey, number[]> = { parallax: [], video: [], threejs: [] };
     for (const scene of scenes) {
       scenesByAnimator[picksBySceneNumber[scene.sceneNumber]].push(scene.sceneNumber);
     }
@@ -59,7 +67,7 @@ export default function AnimationTypePicker({ docName, scenes, animationScenes, 
   return (
     <div>
       <div className="viewer">
-        <img className="viewer-image" src={getFileUrl("images", docName, currentScene.imageFile)} />
+        <img className="viewer-image" src={getFileUrl("images", docName, currentScene.imageFile || "")} />
         <div className="viewer-side">
           <h3>Scene {currentScene.sceneNumber} ({currentSceneIndex + 1} / {scenes.length})</h3>
           <p className="script-text">{currentScene.scriptText}</p>

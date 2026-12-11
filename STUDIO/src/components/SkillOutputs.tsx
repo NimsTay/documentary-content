@@ -2,19 +2,25 @@
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { getJson } from "../api.js";
+import { getJson } from "../api";
+import type { SkillOutput } from "../types";
 
-export default function SkillOutputs({ docName, skillOutputs }) {
+type SkillOutputsProps = {
+  docName: string;
+  skillOutputs: SkillOutput[];
+};
+
+export default function SkillOutputs({ docName, skillOutputs }: SkillOutputsProps) {
   // The file whose tab is open, and its text
   const [openFileName, setOpenFileName] = useState(skillOutputs[0].outputFileName);
   const [openFileText, setOpenFileText] = useState("");
 
   // Is the open file there yet? Used to load it again once the skill writes it
-  const openFileExists = skillOutputs.find((skillOutput) => skillOutput.outputFileName === openFileName).outputExists;
+  const openFileExists = skillOutputs.find((skillOutput) => skillOutput.outputFileName === openFileName)!.outputExists;
 
   // Load the open file's text when the tab changes or the file appears
   useEffect(() => {
-    getJson("/api/docs/" + docName + "/text/" + openFileName).then((response) => setOpenFileText(response.text));
+    getJson<{ text: string }>("/api/docs/" + docName + "/text/" + openFileName).then((response) => setOpenFileText(response.text));
   }, [docName, openFileName, openFileExists]);
 
   // json and txt files are shown as a code block so they keep their layout
@@ -35,9 +41,13 @@ export default function SkillOutputs({ docName, skillOutputs }) {
           </button>
         ))}
       </div>
-      <div className="markdown-box">
-        {openFileExists ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdownText}</ReactMarkdown> : <p>Not made yet.</p>}
-      </div>
+      {/* Open at first, click "output" to collapse it like the logs */}
+      <details open>
+        <summary>output</summary>
+        <div className="markdown-box">
+          {openFileExists ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdownText}</ReactMarkdown> : <p>Not made yet.</p>}
+        </div>
+      </details>
     </div>
   );
 }
