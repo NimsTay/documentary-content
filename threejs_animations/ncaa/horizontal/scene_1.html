@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Stadium Dusk</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+/* =====================================================================
+   PLAN
+   Shot 1 (0 - 14 s): slow push-in from behind the kicker, 15 degree arc right, 0.5 m drop.
+   Camera keys: 0 s, 7 s, 14 s (held until 15.04 s). Dusk sky deepens toward blue, key lights +15%.
+   Hero effect: depth of field moving from the stadium lights to the ball at 10 s.
+   Payoff: the raised arm drops 40 degrees in the last 1.5 s.
+   ===================================================================== */
+
+// ---------- master clock settings ----------
+const DURATION = 15.04;
+const CAMERA_END_TIME = 14;
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const pixelRatio = Math.min(window.devicePixelRatio, 1.6);
+renderer.setPixelRatio(pixelRatio);
+document.body.appendChild(renderer.domElement);
+
+// ---------- scene, fog, camera ----------
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x1b2a55, 0.004);
+// 35 mm lens look: 38 degree vertical field of view
+const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.05, 500);
+
+// ---------- small helpers ----------
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+function smootherstep(x) { x = Math.min(Math.max(x, 0), 1); return x * x * x * (x * (x * 6 - 15) + 10); }
+function smoothstep(a, b, x) { return smootherstep((x - a) / (b - a)); }
+function makeStandardMaterial(color, roughness, metalness = 0) {
+  return new THREE.MeshStandardMaterial({ color: color, roughness: roughness, metalness: metalness });
+}
+// straight tube between two points (used for masts, uprights, laces)
+function makeStraightTube(pointA, pointB, radius, material) {
+  const curve = new THREE.LineCurve3(pointA, pointB);
+  const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 2, radius, 10, false), material);
+  mesh.castShadow = true;
+  return mesh;
+}
+
+// ---------- sky dome: vertical gradient ----------
+const skyUniforms = {
+  topColor: { value: new THREE.Color(0x0b1d4a) },
+  horizonColor: { value: new THREE.Color(0xf08a3c) }
+};
+const skyMaterial = new THREE.ShaderMaterial({
+  uniforms: skyUniforms,
+  side: THREE.BackSide,
+  depthWrite: false,
+  fog: false,
+  vertexShader: `
+    varying vec3 vDirection;
+    void main() {
+      vDirection = normalize(position);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform vec3 topColor;
+    uniform vec3 horizonColor;
+    varying vec3 vDirection;
+    void main() {
+      float height = clamp(vDirection.y, 0.0, 1.0);
+      gl_FragColor = vec4(mix(horizonColor, topColor, pow(height, 0.45)), 1.0);
+    }`
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 16), skyMaterial);
+skyDome.renderOrder = -1;
+scene.add(skyDome);
+const skyTopStart = new THREE.Color(0x0b1d4a);
+const skyTopEnd = new THREE.Color(0x050e2e);
+const skyHorizonStart = new THREE.Color(0xf08a3c);
+const skyHorizonEnd = new THREE.Color(0x3a4f9a);
+
+// ---------- hemisphere light ----------
+scene.add(new THREE.HemisphereLight(0x5577aa, 0x223311, 0.4));
+
+// ---------- field texture: mowing stripes and yard lines ----------
+const FIELD_WIDTH = 49;
+const FIELD_LENGTH = 110;
+function makeFieldTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 4096;
+  const ctx = canvas.getContext('2d');
+  const pixelsPerMeterZ = canvas.height / FIELD_LENGTH;
+  // alternating light and dark stripes, each 4.5 m wide (canvas top = world -z)
+  const stripeCount = Math.ceil(FIELD_LENGTH / 4.5);
+  for (let i = 0; i < stripeCount; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#2f7d32' : '#3f9640';
+    ctx.fillRect(0, i * 4.5 * pixelsPerMeterZ, canvas.width, 4.5 * pixelsPerMeterZ + 1);
+  }
+  // 11 plain white yard lines, 0.15 m wide, every 10 m from z=-50 to z=50
+  ctx.fillStyle = '#ffffff';
+  for (let lineIndex = 0; lineIndex < 11; lineIndex++) {
+    const lineZ = -50 + lineIndex * 10;
+    const lineCenterY = (lineZ + FIELD_LENGTH / 2) * pixelsPerMeterZ;
+    ctx.fillRect(0, lineCenterY - 0.075 * pixelsPerMeterZ, canvas.width, 0.15 * pixelsPerMeterZ);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+// ---------- grass bump texture: random noise ----------
+function makeGrassBumpTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const imageData = ctx.createImageData(size, size);
+  for (let i = 0; i < size * size; i++) {
+    const grey = Math.random() * 255;
+    imageData.data[i * 4] = grey;
+    imageData.data[i * 4 + 1] = grey;
+    imageData.data[i * 4 + 2] = grey;
+    imageData.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(imageData, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(40, 90);
+  return texture;
+}
+
+// ---------- field and surrounding ground ----------
+const grassMaterial = new THREE.MeshStandardMaterial({
+  map: makeFieldTexture(),
+  bumpMap: makeGrassBumpTexture(),
+  bumpScale: 1.5,
+  roughness: 0.9,
+  metalness: 0
+});
+const field = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_WIDTH, FIELD_LENGTH), grassMaterial);
+field.rotation.x = -Math.PI / 2;
+field.receiveShadow = true;
+scene.add(field);
+
+const surroundingGround = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), makeStandardMaterial(0x24322a, 0.95));
+surroundingGround.rotation.x = -Math.PI / 2;
+surroundingGround.position.y = -0.03;
+surroundingGround.receiveShadow = true;
+scene.add(surroundingGround);
+
+// ---------- stands: stepped extrusion with rounded lip (0.1 m bevel) ----------
+const STAND_ROWS = 30;
+const ROW_RISE = 14 / STAND_ROWS;
+const ROW_RUN = 0.8;
+const STAND_OFFSET_X = 45;
+const concreteMaterial = makeStandardMaterial(0x6b6b70, 0.8);
+
+// builds the side profile (x = away from field, y = up) of one stepped tier
+function makeStandGeometry(startX, startHeight) {
+  const profile = new THREE.Shape();
+  profile.moveTo(startX, 0);
+  profile.lineTo(startX, startHeight + ROW_RISE);
+  for (let row = 0; row < STAND_ROWS; row++) {
+    const stepHeight = startHeight + (row + 1) * ROW_RISE;
+    profile.lineTo(startX + row * ROW_RUN, stepHeight);
+    profile.lineTo(startX + (row + 1) * ROW_RUN, stepHeight);
+    profile.lineTo(startX + (row + 1) * ROW_RUN, stepHeight + ROW_RISE);
+  }
+  // the loop adds one extra riser at the end, so close the shape straight down
+  profile.lineTo(startX + STAND_ROWS * ROW_RUN, 0);
+  profile.closePath();
+  const geometry = new THREE.ExtrudeGeometry(profile, {
+    depth: 120, bevelEnabled: true, bevelThickness: 0.1, bevelSize: 0.1, bevelSegments: 3
+  });
+  geometry.translate(0, 0, -60);
+  return geometry;
+}
+// lower tier reaches 14 m, upper tier sits behind it and reaches 28 m
+const tiers = [
+  { startX: 0, startHeight: 0 },
+  { startX: STAND_ROWS * ROW_RUN, startHeight: 14 }
+];
+for (const side of [-1, 1]) {
+  for (const tier of tiers) {
+    const standMesh = new THREE.Mesh(makeStandGeometry(tier.startX, tier.startHeight), concreteMaterial);
+    standMesh.position.x = side * STAND_OFFSET_X;
+    standMesh.rotation.y = side === 1 ? 0 : Math.PI;
+    scene.add(standMesh);
+  }
+}
+
+// ---------- crowd: 6000 small colored quads, no single person visible ----------
+const CROWD_COUNT = 6000;
+const crowdMesh = new THREE.InstancedMesh(
+  new THREE.PlaneGeometry(0.4, 0.4),
+  new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  CROWD_COUNT
+);
+const crowdBase = [];
+const crowdColor = new THREE.Color();
+for (let i = 0; i < CROWD_COUNT; i++) {
+  const side = Math.random() < 0.5 ? -1 : 1;
+  const tier = tiers[Math.random() < 0.5 ? 0 : 1];
+  const row = Math.floor(Math.random() * STAND_ROWS);
+  crowdBase.push({
+    x: side * (STAND_OFFSET_X + tier.startX + (row + 0.5) * ROW_RUN),
+    y: tier.startHeight + (row + 1) * ROW_RISE + 0.2,
+    z: (Math.random() - 0.5) * 118,
+    yaw: side === 1 ? -Math.PI / 2 : Math.PI / 2,   // face the field
+    phase: Math.random() * Math.PI * 2
+  });
+  // random warm (red/orange/yellow) or cool (blue/teal) color, dimmed for dusk
+  const isWarm = Math.random() < 0.5;
+  const hue = isWarm ? Math.random() * 0.12 : 0.5 + Math.random() * 0.2;
+  crowdColor.setHSL(hue, 0.6, 0.35);
+  crowdMesh.setColorAt(i, crowdColor);
+}
+scene.add(crowdMesh);
+const crowdDummy = new THREE.Object3D();
+
+// ---------- floodlight towers ----------
+const towerMastMaterial = makeStandardMaterial(0x55565c, 0.6, 0.4);
+const lampDiscMaterial = new THREE.MeshStandardMaterial({
+  color: 0x222222, emissive: 0xfff1c9, emissiveIntensity: 3
+});
+const spotLights = [];
+const glowTexture = (function makeGlowTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.3, 'rgba(255,255,255,0.35)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(canvas);
+})();
+// glow quads always face the camera (billboards)
+const glowBillboards = [];
+const glowMaterial = new THREE.MeshBasicMaterial({
+  map: glowTexture, color: 0xffe9b0, transparent: true, opacity: 0.2,
+  blending: THREE.AdditiveBlending, depthWrite: false, fog: false
+});
+
+const TOWER_HEIGHT = 40;
+const towerTopPosition = new THREE.Vector3(52, TOWER_HEIGHT + 1.5, -40);
+for (const towerX of [-52, 52]) {
+  for (const towerZ of [-40, 40]) {
+    // mast is 0.8 m wide (radius 0.4)
+    scene.add(makeStraightTube(new THREE.Vector3(towerX, 0, towerZ), new THREE.Vector3(towerX, TOWER_HEIGHT, towerZ), 0.4, towerMastMaterial));
+
+    // lamp panel 6 m x 3 m, turned toward the field
+    const panel = new THREE.Group();
+    panel.position.set(towerX, TOWER_HEIGHT + 1.5, towerZ);
+    panel.lookAt(0, 0, 0);
+    const panelBack = new THREE.Mesh(new THREE.BoxGeometry(6, 3, 0.3), towerMastMaterial);
+    panel.add(panelBack);
+
+    // 6 x 4 grid of lamp discs (0.4 m diameter) as one InstancedMesh
+    const lampDiscs = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.2, 0.08, 20).rotateX(Math.PI / 2), lampDiscMaterial, 24);
+    const lampDummy = new THREE.Object3D();
+    let lampIndex = 0;
+    for (let column = 0; column < 6; column++) {
+      for (let row = 0; row < 4; row++) {
+        lampDummy.position.set(-2.5 + column * 1.0, -1.05 + row * 0.7, 0.19);
+        lampDummy.updateMatrix();
+        lampDiscs.setMatrixAt(lampIndex, lampDummy.matrix);
+        lampIndex++;
+      }
+    }
+    panel.add(lampDiscs);
+    scene.add(panel);
+    panel.updateMatrixWorld(true);
+
+    // glow billboards, 3 m wide, one per lamp column
+    for (let column = 0; column < 6; column++) {
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(3, 3), glowMaterial);
+      glow.position.copy(panel.localToWorld(new THREE.Vector3(-2.5 + column * 1.0, 0, 0.5)));
+      scene.add(glow);
+      glowBillboards.push(glow);
+    }
+
+    // spotlight at the tower top, aimed at the middle of the field
+    const spot = new THREE.SpotLight(0xfff3d6, 400, 0, 0.5, 0.7, 1.25);
+    spot.position.copy(panel.position);
+    spot.target.position.set(0, 0, 0);
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(1024, 1024);
+    spot.shadow.camera.near = 20;
+    spot.shadow.camera.far = 160;
+    spot.shadow.radius = 4;
+    spot.shadow.bias = -0.0005;
+    scene.add(spot);
+    scene.add(spot.target);
+    spotLights.push(spot);
+  }
+}
+
+// ---------- goalposts at both end zones ----------
+const goalpostMaterial = makeStandardMaterial(0xf2c230, 0.4, 0.3);
+for (const postZ of [-55, 55]) {
+  // center post to the crossbar
+  scene.add(makeStraightTube(new THREE.Vector3(0, 0, postZ), new THREE.Vector3(0, 3, postZ), 0.075, goalpostMaterial));
+  // crossbar 5.6 m wide at 3 m height
+  scene.add(makeStraightTube(new THREE.Vector3(-2.8, 3, postZ), new THREE.Vector3(2.8, 3, postZ), 0.075, goalpostMaterial));
+  // two uprights, 0.15 m thick, reaching 9 m
+  scene.add(makeStraightTube(new THREE.Vector3(-2.8, 3, postZ), new THREE.Vector3(-2.8, 9, postZ), 0.075, goalpostMaterial));
+  scene.add(makeStraightTube(new THREE.Vector3(2.8, 3, postZ), new THREE.Vector3(2.8, 9, postZ), 0.075, goalpostMaterial));
+}
+
+// ---------- kicking tee and football ----------
+const tee = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.012, 0.05, 16), makeStandardMaterial(0xe86a1a, 0.6));
+tee.position.set(0, 0.025, 0);
+tee.castShadow = true;
+scene.add(tee);
+
+const ballGroup = new THREE.Group();
+const leatherMaterial = makeStandardMaterial(0x6b3a1e, 0.55);
+const ballBody = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), leatherMaterial);
+ballBody.scale.set(0.085, 0.085, 0.14);   // 0.28 m long
+ballBody.castShadow = true;
+ballGroup.add(ballBody);
+// white laces on the side facing the camera: one long tube plus four cross tubes
+const laceMaterial = makeStandardMaterial(0xf4f4f4, 0.7);
+function ballSurfaceHeight(z) { return 0.085 * Math.sqrt(1 - (z / 0.14) * (z / 0.14)); }
+ballGroup.add(makeStraightTube(new THREE.Vector3(0, -ballSurfaceHeight(-0.05) - 0.003, -0.05), new THREE.Vector3(0, -ballSurfaceHeight(0.05) - 0.003, 0.05), 0.004, laceMaterial));
+for (const laceZ of [-0.045, -0.015, 0.015, 0.045]) {
+  const laceHeight = -ballSurfaceHeight(laceZ) - 0.004;
+  ballGroup.add(makeStraightTube(new THREE.Vector3(-0.02, laceHeight, laceZ), new THREE.Vector3(0.02, laceHeight, laceZ), 0.003, laceMaterial));
+}
+// tilted 70 degrees upright, resting on the tee, leaning toward the kicker
+ballGroup.rotation.x = -THREE.MathUtils.degToRad(70);
+ballGroup.position.set(0, 0.18, 0.048);
+scene.add(ballGroup);
+
+// ---------- kicker ----------
+const jerseyMaterial = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.85, side: THREE.DoubleSide });
+const pantsMaterial = new THREE.MeshStandardMaterial({ color: 0xf0f0f0, roughness: 0.8, side: THREE.DoubleSide });
+const gloveMaterial = new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.7 });
+const skinMaterial = new THREE.MeshStandardMaterial({ color: 0xc58c63, roughness: 0.7, side: THREE.DoubleSide });
+const cleatMaterial = new THREE.MeshStandardMaterial({ color: 0xf6f6f6, roughness: 0.4 });
+const soleMaterial = new THREE.MeshStandardMaterial({ color: 0xcfcfcf, roughness: 0.6 });
+const helmetMaterial = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.25, metalness: 0.1, clearcoat: 0.8 });
+
+// lathe mesh from a list of [radius, y] points (ordered bottom to top)
+function makeLatheMesh(profilePoints, material, segments = 24) {
+  const points = profilePoints.map(function (p) { return new THREE.Vector2(p[0], p[1]); });
+  const mesh = new THREE.Mesh(new THREE.LatheGeometry(points, segments), material);
+  mesh.castShadow = true;
+  return mesh;
+}
+// tapered limb hanging down from y=0, with small folds near both ends
+function makeTaperedLimb(length, topRadius, bottomRadius, foldAmount, material) {
+  const profile = [[0.001, -length]];
+  for (let i = 0; i <= 20; i++) {
+    const s = i / 20;
+    const fold = foldAmount * Math.sin(s * 50) * Math.pow(Math.abs(2 * s - 1), 3);
+    profile.push([bottomRadius + (topRadius - bottomRadius) * s + fold, -length + s * length]);
+  }
+  profile.push([0.001, 0]);
+  return makeLatheMesh(profile, material, 20);
+}
+function makeJointSphere(radius, material) {
+  const sphere = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12), material);
+  sphere.castShadow = true;
+  return sphere;
+}
+
+// open glove hanging down: palm, four fingers, thumb
+function buildGlovedHand() {
+  const hand = new THREE.Group();
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.09, 0.085), gloveMaterial);
+  palm.position.y = -0.045;
+  palm.castShadow = true;
+  hand.add(palm);
+  const fingerLengths = [0.045, 0.055, 0.052, 0.04];
+  const fingerZPositions = [-0.03, -0.01, 0.01, 0.03];
+  for (let i = 0; i < 4; i++) {
+    const finger = new THREE.Group();
+    finger.position.set(0, -0.09, fingerZPositions[i]);
+    finger.rotation.x = (i - 1.5) * 0.12;   // fingers fan out slightly
+    const fingerMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, fingerLengths[i], 4, 8), gloveMaterial);
+    fingerMesh.position.y = -fingerLengths[i] / 2 - 0.009;
+    fingerMesh.castShadow = true;
+    finger.add(fingerMesh);
+    hand.add(finger);
+  }
+  const thumb = new THREE.Group();
+  thumb.position.set(0, -0.025, -0.045);
+  thumb.rotation.x = 0.7;
+  const thumbMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.04, 4, 8), gloveMaterial);
+  thumbMesh.position.y = -0.03;
+  thumbMesh.castShadow = true;
+  thumb.add(thumbMesh);
+  hand.add(thumb);
+  return hand;
+}
+
+// white cleat: upper, shaped sole and a low heel
+function buildCleat() {
+  const cleat = new THREE.Group();
+  const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.12, 6, 12).rotateX(Math.PI / 2), cleatMaterial);
+  upper.scale.set(1, 0.8, 1);
+  upper.position.set(0, -0.035, -0.06);
+  const sole = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.18, 6, 12).rotateX(Math.PI / 2), soleMaterial);
+  sole.scale.set(1, 0.3, 1);
+  sole.position.set(0, -0.066, -0.07);
+  const heel = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.02, 0.07), soleMaterial);
+  heel.position.set(0, -0.08, 0.07);
+  for (const part of [upper, sole, heel]) { part.castShadow = true; cleat.add(part); }
+  return cleat;
+}
+
+const THIGH_LENGTH = 0.43;
+const CALF_LENGTH = 0.38;
+// leg hanging from a hip pivot: thigh, knee, calf, ankle, cleat
+function buildLeg(hipX, hipY) {
+  const hipPivot = new THREE.Group();
+  hipPivot.position.set(hipX, hipY, 0);
+  hipPivot.add(makeJointSphere(0.1, pantsMaterial));
+  hipPivot.add(makeTaperedLimb(THIGH_LENGTH, 0.1, 0.065, 0.004, pantsMaterial));
+  const kneePivot = new THREE.Group();
+  kneePivot.position.y = -THIGH_LENGTH;
+  kneePivot.add(makeJointSphere(0.066, pantsMaterial));
+  kneePivot.add(makeTaperedLimb(CALF_LENGTH, 0.064, 0.045, 0.003, pantsMaterial));
+  const anklePivot = new THREE.Group();
+  anklePivot.position.y = -CALF_LENGTH;
+  anklePivot.add(makeJointSphere(0.046, pantsMaterial));
+  anklePivot.add(buildCleat());
+  kneePivot.add(anklePivot);
+  hipPivot.add(kneePivot);
+  return { hipPivot: hipPivot, kneePivot: kneePivot, anklePivot: anklePivot };
+}
+
+const UPPER_ARM_LENGTH = 0.3;
+const FOREARM_LENGTH = 0.26;
+// arm hanging from a shoulder pivot: sleeve, elbow, bare forearm, gloved hand
+function buildArm(shoulderX) {
+  const shoulderPivot = new THREE.Group();
+  shoulderPivot.position.set(shoulderX, 1.44, 0);
+  shoulderPivot.add(makeJointSphere(0.055, jerseyMaterial));
+  shoulderPivot.add(makeTaperedLimb(UPPER_ARM_LENGTH, 0.055, 0.042, 0.002, jerseyMaterial));
+  const elbowPivot = new THREE.Group();
+  elbowPivot.position.y = -UPPER_ARM_LENGTH;
+  elbowPivot.add(makeJointSphere(0.042, skinMaterial));
+  elbowPivot.add(makeTaperedLimb(FOREARM_LENGTH, 0.042, 0.03, 0, skinMaterial));
+  const wristPivot = new THREE.Group();
+  wristPivot.position.y = -FOREARM_LENGTH;
+  wristPivot.add(buildGlovedHand());
+  elbowPivot.add(wristPivot);
+  shoulderPivot.add(elbowPivot);
+  return { shoulderPivot: shoulderPivot, elbowPivot: elbowPivot, wristPivot: wristPivot };
+}
+
+function buildKicker() {
+  const kickerRoot = new THREE.Group();
+
+  // torso: hips, waist, chest, sloped shoulders and neck base in one tapered lathe
+  const torso = makeLatheMesh([
+    [0.001, 0.84], [0.15, 0.86], [0.17, 0.95], [0.145, 1.07], [0.155, 1.2],
+    [0.17, 1.32], [0.16, 1.42], [0.11, 1.49], [0.06, 1.53], [0.001, 1.54]
+  ], jerseyMaterial, 32);
+  torso.scale.set(1.2, 1, 0.62);
+  kickerRoot.add(torso);
+
+  // legs: weight on the left leg (straight), right leg relaxed and slightly bent
+  const leftLeg = buildLeg(-0.095, 0.9);
+  const rightLeg = buildLeg(0.095, 0.878);
+  rightLeg.hipPivot.rotation.x = -0.12;
+  rightLeg.kneePivot.rotation.x = -0.2;
+  rightLeg.anklePivot.rotation.x = 0.32;
+  rightLeg.hipPivot.rotation.z = -0.03;
+  leftLeg.hipPivot.rotation.z = 0.02;
+  kickerRoot.add(leftLeg.hipPivot);
+  kickerRoot.add(rightLeg.hipPivot);
+
+  // everything above the waist lifts slightly when he breathes
+  const upperBody = new THREE.Group();
+  kickerRoot.add(upperBody);
+
+  // shoulder pads for a wide silhouette
+  for (const padX of [-0.19, 0.19]) {
+    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.09, 20, 14), jerseyMaterial);
+    pad.scale.set(1.15, 0.65, 1);
+    pad.position.set(padX, 1.47, 0);
+    pad.castShadow = true;
+    upperBody.add(pad);
+  }
+
+  // visible neck
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.1, 16), skinMaterial);
+  neck.position.y = 1.55;
+  upperBody.add(neck);
+
+  // arms
+  const leftArm = buildArm(-0.2);
+  const rightArm = buildArm(0.2);
+  leftArm.shoulderPivot.rotation.z = -0.08;
+  leftArm.elbowPivot.rotation.x = 0.25;
+  rightArm.elbowPivot.rotation.z = 0.25;       // slightly bent elbow
+  rightArm.wristPivot.rotation.y = Math.PI / 2;  // open palm faces forward
+  upperBody.add(leftArm.shoulderPivot);
+  upperBody.add(rightArm.shoulderPivot);
+
+  // helmet: high-segment sphere deformed longer front to back, flatter at the bottom
+  const helmetGeometry = new THREE.SphereGeometry(0.135, 64, 48);
+  const helmetPositions = helmetGeometry.attributes.position;
+  for (let i = 0; i < helmetPositions.count; i++) {
+    let y = helmetPositions.getY(i);
+    const z = helmetPositions.getZ(i) * 1.18;
+    if (y < 0) y *= 0.75;
+    helmetPositions.setY(i, y);
+    helmetPositions.setZ(i, z);
+  }
+  helmetGeometry.computeVertexNormals();
+  const helmet = new THREE.Mesh(helmetGeometry, helmetMaterial);
+  helmet.position.y = 1.685;
+  helmet.castShadow = true;
+  upperBody.add(helmet);
+
+  // chin strap bar across the front of the helmet
+  const chinStrapCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.115, 1.66, -0.05), new THREE.Vector3(-0.08, 1.6, -0.15),
+    new THREE.Vector3(0, 1.585, -0.18), new THREE.Vector3(0.08, 1.6, -0.15),
+    new THREE.Vector3(0.115, 1.66, -0.05)
+  ]);
+  const chinStrap = new THREE.Mesh(new THREE.TubeGeometry(chinStrapCurve, 24, 0.006, 8), makeStandardMaterial(0xdddddd, 0.4, 0.3));
+  upperBody.add(chinStrap);
+
+  // kicker stands at x=0.4, z=0.9 facing -Z (his front is -Z by construction)
+  kickerRoot.position.set(0.4, 0, 0.9);
+  scene.add(kickerRoot);
+  return { upperBody: upperBody, rightArm: rightArm };
+}
+const kicker = buildKicker();
+
+// ---------- dust motes drifting across the beams ----------
+const dustMaterial = new THREE.MeshBasicMaterial({
+  map: glowTexture, transparent: true, opacity: 0.5,
+  blending: THREE.AdditiveBlending, depthWrite: false
+});
+const dustMotes = [];
+for (let i = 0; i < 60; i++) {
+  const mote = new THREE.Mesh(new THREE.PlaneGeometry(0.06, 0.06), dustMaterial);
+  scene.add(mote);
+  dustMotes.push({
+    mesh: mote,
+    startX: Math.random() * 16 - 8,
+    baseY: 0.5 + Math.random() * 7.5,
+    z: -12 + Math.random() * 16,
+    phase: Math.random() * Math.PI * 2
+  });
+}
+
+// ---------- camera path ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-2.2, 1.7, 5.0), new THREE.Vector3(-1.0, 1.5, 3.2), new THREE.Vector3(-0.3, 1.2, 1.9)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 4, -30), new THREE.Vector3(0, 2, -20), new THREE.Vector3(0.1, 0.5, 0)
+]);
+const cameraPosition = new THREE.Vector3();
+const cameraLookTarget = new THREE.Vector3();
+
+// ---------- post processing ----------
+const composerTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.setPixelRatio(pixelRatio);
+composer.addPass(new RenderPass(scene, camera));
+// depth of field
+const bokehPass = new BokehPass(scene, camera, { focus: 80, aperture: 0.0001, maxblur: 0.004 });
+composer.addPass(bokehPass);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.45, 0.4, 1.0));
+composer.addPass(new OutputPass());
+// grade pass: vignette, film grain, fade
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, fade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float time;
+    uniform float fade;
+    varying vec2 vUv;
+    float random(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      float distanceFromCenter = distance(vUv, vec2(0.5));
+      float vignette = smoothstep(0.85, 0.3, distanceFromCenter);
+      color.rgb *= mix(0.7, 1.0, vignette);
+      color.rgb += (random(vUv * 1000.0 + time) - 0.5) * 0.035;
+      color.rgb *= fade;
+      gl_FragColor = color;
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- 16:9 framing ----------
+function resize() {
+  let canvasWidth = window.innerWidth;
+  let canvasHeight = canvasWidth * 9 / 16;
+  if (canvasHeight > window.innerHeight) {
+    canvasHeight = window.innerHeight;
+    canvasWidth = canvasHeight * 16 / 9;
+  }
+  renderer.setSize(canvasWidth, canvasHeight);
+  composer.setSize(canvasWidth, canvasHeight);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- everything derives from the master clock t ----------
+const tmpBallPosition = new THREE.Vector3(0, 0.18, 0.048);
+function updateScene(t) {
+  const progress = t / DURATION;
+
+  // camera: eased along the keyframe path, then 15 degree arc to the right and 0.5 m drop
+  const easedProgress = smootherstep(Math.min(t / CAMERA_END_TIME, 1));
+  cameraPositionCurve.getPoint(easedProgress, cameraPosition);
+  cameraLookCurve.getPoint(easedProgress, cameraLookTarget);
+  cameraPosition.applyAxisAngle(Y_AXIS, THREE.MathUtils.degToRad(15) * easedProgress);
+  cameraPosition.y -= 0.5 * easedProgress;
+  // tiny handheld sway, no roll
+  cameraPosition.x += 0.006 * Math.sin(t * 0.9);
+  cameraPosition.y += 0.004 * Math.sin(t * 1.3);
+  camera.position.copy(cameraPosition);
+  camera.lookAt(cameraLookTarget);
+
+  // depth of field: stadium lights first, then the ball from 9 s to 10 s
+  const focusOnBall = smoothstep(9, 10, t);
+  const distanceToLights = camera.position.distanceTo(towerTopPosition);
+  const distanceToBall = camera.position.distanceTo(tmpBallPosition);
+  bokehPass.uniforms['focus'].value = THREE.MathUtils.lerp(distanceToLights, distanceToBall, focusOnBall);
+
+  // sky follows the camera and deepens toward blue
+  skyDome.position.copy(camera.position);
+  skyUniforms.topColor.value.copy(skyTopStart).lerp(skyTopEnd, progress * 0.6);
+  skyUniforms.horizonColor.value.copy(skyHorizonStart).lerp(skyHorizonEnd, progress * 0.5);
+
+  // key lights brighten 15 percent over the scene
+  for (const spot of spotLights) spot.intensity = 400 * (1 + 0.15 * progress);
+
+  // floodlight glow: 8 percent pulse at 0.5 Hz, billboards face the camera
+  glowMaterial.opacity = 0.2 * (1 + 0.08 * Math.sin(2 * Math.PI * 0.5 * t));
+  for (const glow of glowBillboards) glow.quaternion.copy(camera.quaternion);
+
+  // crowd shimmer: 0.03 m up and down jitter
+  for (let i = 0; i < CROWD_COUNT; i++) {
+    const seat = crowdBase[i];
+    crowdDummy.position.set(seat.x, seat.y + 0.03 * Math.sin(t * 7 + seat.phase), seat.z);
+    crowdDummy.rotation.y = seat.yaw;
+    crowdDummy.updateMatrix();
+    crowdMesh.setMatrixAt(i, crowdDummy.matrix);
+  }
+  crowdMesh.instanceMatrix.needsUpdate = true;
+
+  // dust motes drift at 0.2 m per second, wrapping inside a 16 m box
+  for (const mote of dustMotes) {
+    const driftX = ((mote.startX + 0.2 * t + 8) % 16 + 16) % 16 - 8;
+    mote.mesh.position.set(driftX, mote.baseY + 0.1 * Math.sin(t * 0.7 + mote.phase), mote.z);
+    mote.mesh.quaternion.copy(camera.quaternion);
+  }
+
+  // slow breathing lifts the shoulders by 0.01 m
+  kicker.upperBody.position.y = 0.01 * (0.5 + 0.5 * Math.sin(2 * Math.PI * 0.25 * t));
+
+  // raised right arm drops 40 degrees during the last 1.5 s
+  const armDrop = smoothstep(DURATION - 1.5, DURATION, t) * THREE.MathUtils.degToRad(40);
+  kicker.rightArm.shoulderPivot.rotation.z = Math.PI - 0.15 - armDrop;
+
+  // fade in at the start and out at the very end so the loop is clean
+  gradePass.uniforms.fade.value = smoothstep(0, 0.8, t) * (1 - smoothstep(DURATION - 0.4, DURATION, t));
+  gradePass.uniforms.time.value = t;
+}
+
+// ---------- self-playing loop ----------
+const startTime = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const t = ((performance.now() - startTime) / 1000) % DURATION;
+  updateScene(t);
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

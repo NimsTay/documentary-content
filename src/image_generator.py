@@ -7,7 +7,7 @@ import sys
 import time
 import requests
 from dotenv import load_dotenv
-from orientation_settings import is_vertical, file_suffix
+from orientation_settings import is_vertical, file_suffix, orientation_folder
 
 load_dotenv()
 krea_api_key = os.environ["KREA_KEY"]
@@ -21,7 +21,7 @@ project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The doc name is passed in as the first argument, the narrative file path as the second
 doc_name = sys.argv[1]
 narrative_path = sys.argv[2]
-images_folder = os.path.join(project_folder, "images", doc_name)
+images_folder = os.path.join(project_folder, "images", doc_name, orientation_folder)
 os.makedirs(images_folder, exist_ok=True)
 
 # 4K image size, turned on its side for vertical videos

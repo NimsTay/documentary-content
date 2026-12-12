@@ -34,7 +34,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import video_effects_generator
-from orientation_settings import is_vertical, file_suffix, video_width, video_height, screen_ratio
+from orientation_settings import is_vertical, file_suffix, video_width, video_height, screen_ratio, orientation_folder
 from video_effects_generator import CUT_PADDING, make_cut_piece
 
 # ============ SETTINGS ============
@@ -81,8 +81,8 @@ parser.add_argument("--caption-font")
 arguments = parser.parse_args()
 
 doc_name = arguments.doc_name
-narrative_path = arguments.narrative_path or os.path.join(project_folder, "inputs", doc_name, "narrative" + file_suffix + ".md")
-videos_folder = os.path.join(project_folder, "videos", doc_name)
+narrative_path = arguments.narrative_path or os.path.join(project_folder, "inputs", doc_name, orientation_folder, "narrative" + file_suffix + ".md")
+videos_folder = os.path.join(project_folder, "videos", doc_name, orientation_folder)
 # The animators save their finished scene clips here
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")
 build_folder = os.path.join(videos_folder, "build")
@@ -262,7 +262,7 @@ def move_scene_camera(frame, progress, scene_index):
 clip_names = [name for name in os.listdir(clips_folder) if re.fullmatch(r"scene_\d+" + file_suffix + r"\.mp4", name)]
 scene_numbers = SCENE_ORDER or sorted(int(re.findall(r"\d+", name)[0]) for name in clip_names)
 
-titles_path = os.path.join(project_folder, "inputs", doc_name, "titles" + file_suffix + ".json")
+titles_path = os.path.join(project_folder, "inputs", doc_name, orientation_folder, "titles" + file_suffix + ".json")
 titles = json.load(open(titles_path)) if os.path.exists(titles_path) else {}
 video_title = titles.get("video_title", doc_name.replace("_", " ").title())
 scene_titles = titles.get("scene_titles", {})
@@ -303,7 +303,7 @@ def is_night(scene_index):
 print("Printing scene photos...")
 for scene_index, scene in enumerate(scenes):
     # the photo is the scene's still picture from images/<doc_name>/scene_N.png
-    scene_image_path = os.path.join(project_folder, "images", doc_name, f"scene_{scene['number']}{file_suffix}.png")
+    scene_image_path = os.path.join(project_folder, "images", doc_name, orientation_folder, f"scene_{scene['number']}{file_suffix}.png")
     half_frame = Image.open(scene_image_path).convert("RGB").resize((VIDEO_WIDTH // 2, VIDEO_HEIGHT // 2))
     printed_photo = video_effects_generator.print_picture(half_frame, palette, 10, SCREEN_ANGLES, night=is_night(scene_index))
     scene["printed_photo"] = make_cut_piece(np.full((VIDEO_HEIGHT // 2, VIDEO_WIDTH // 2), 255, np.uint8), paper_color, palette, 100 + scene_index, content=np.array(printed_photo))

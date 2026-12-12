@@ -1,7 +1,7 @@
 # Downloads every Wikimedia Commons photo linked in a doc's real_images_suggestions.md
 # Usage: python3 download_real_photos.py <docName>
-# Add --orientation vertical for the mobile version: it reads real_images_suggestions-mobile.md and saves scene_N_1-mobile.jpg
-# Saves to documentary-content/images/<docName>/real_photos/scene_N_1.jpg, scene_N_2.jpg, scene_N_3.jpg
+# Add --orientation vertical for the mobile version: it reads vertical/real_images_suggestions-mobile.md and saves scene_N_1-mobile.jpg
+# Saves to documentary-content/images/<docName>/<horizontal or vertical>/real_photos/scene_N_1.jpg, scene_N_2.jpg, scene_N_3.jpg
 
 import hashlib
 import os
@@ -18,8 +18,10 @@ CONTENT_FOLDER = "/Users/nimstay/Desktop/DEV/documentary_app/documentary-content
 doc_name = sys.argv[1]
 # Vertical (mobile) files have -mobile at the end of their names
 file_suffix = "-mobile" if "vertical" in sys.argv[2:] else ""
-suggestions_md_path = os.path.join(CONTENT_FOLDER, "inputs", doc_name, "real_images_suggestions" + file_suffix + ".md")
-real_photos_folder = os.path.join(CONTENT_FOLDER, "images", doc_name, "real_photos")
+# Every docName folder has a horizontal and a vertical subfolder
+orientation_folder = "vertical" if "vertical" in sys.argv[2:] else "horizontal"
+suggestions_md_path = os.path.join(CONTENT_FOLDER, "inputs", doc_name, orientation_folder, "real_images_suggestions" + file_suffix + ".md")
+real_photos_folder = os.path.join(CONTENT_FOLDER, "images", doc_name, orientation_folder, "real_photos")
 os.makedirs(real_photos_folder, exist_ok=True)
 
 # How many times to try each photo, and how long to pause between photos so Wikimedia does not block us

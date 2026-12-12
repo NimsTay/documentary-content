@@ -1,4 +1,4 @@
-// Goes through the scenes one by one, showing the scene image next to its Three.js animation, so you can pick its animator: parallax, video (Krea) or threejs
+// Goes through the scenes one by one, showing the scene image, so you can pick its animator: parallax, video (Krea) or threejs
 // The picks are saved to inputs/<doc>/animation_scenes_type.json, which the later steps need
 import { useState } from "react";
 import { getFileUrl, postJson, getDocApiUrl, addFileSuffix } from "../api";
@@ -71,19 +71,15 @@ export default function AnimationTypePicker({ docName, orientation, scenes, anim
       <div className="viewer">
         <div className="viewer-pictures">
           <figure>
-            <img src={getFileUrl("images", docName, currentScene.imageFile || "")} />
+            <img src={getFileUrl("images", docName, orientation, currentScene.imageFile || "")} />
             <figcaption>Scene image</figcaption>
-          </figure>
-          <figure>
-            {currentScene.threejsFile ? <iframe key={currentScene.threejsFile} title="Three.js animation" sandbox="allow-scripts" src={getFileUrl("threejs_animations", docName, currentScene.threejsFile)} /> : <div className="no-animation">Not made for this scene</div>}
-            <figcaption>Three.js animation</figcaption>
           </figure>
         </div>
         <div className="viewer-side">
           <h3>Scene {currentScene.sceneNumber} ({currentSceneIndex + 1} / {scenes.length})</h3>
           <p className="script-text">{currentScene.scriptText}</p>
           {animatorChoices.map((animatorChoice) => (
-            <button key={animatorChoice.animatorKey} disabled={animatorChoice.animatorKey === "threejs" && !currentScene.threejsFile} className={picksBySceneNumber[currentScene.sceneNumber] === animatorChoice.animatorKey ? "choice picked" : "choice"} onClick={() => pickAnimator(animatorChoice.animatorKey)}>
+            <button key={animatorChoice.animatorKey} disabled={animatorChoice.animatorKey === "threejs" && !currentScene.hasThreejsPrompt} className={picksBySceneNumber[currentScene.sceneNumber] === animatorChoice.animatorKey ? "choice picked" : "choice"} onClick={() => pickAnimator(animatorChoice.animatorKey)}>
               {animatorChoice.label}
             </button>
           ))}

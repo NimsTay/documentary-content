@@ -8,12 +8,12 @@ import os
 import json
 import re
 import sys
-from orientation_settings import file_suffix
+from orientation_settings import file_suffix, orientation_folder
 
 # The doc name is passed in as the first argument; images are read from images/<doc>, focal_coords.json is saved in inputs/<doc>
 project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-IMAGES_FOLDER = os.path.join(project_folder, "images", sys.argv[1])
-INPUTS_FOLDER = os.path.join(project_folder, "inputs", sys.argv[1])
+IMAGES_FOLDER = os.path.join(project_folder, "images", sys.argv[1], orientation_folder)
+INPUTS_FOLDER = os.path.join(project_folder, "inputs", sys.argv[1], orientation_folder)
 
 
 root = tk.Tk()

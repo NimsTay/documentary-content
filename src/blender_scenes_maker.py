@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 from dotenv import load_dotenv
-from orientation_settings import is_vertical, file_suffix
+from orientation_settings import is_vertical, file_suffix, orientation_folder
 
 # The doc name is passed in by the orchestrator
 doc_name = sys.argv[1]
@@ -24,12 +24,12 @@ doc_name = sys.argv[1]
 # Folders are found relative to this file so the script works from any directory
 content_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 project_root_folder = os.path.dirname(content_folder)
-narrative_path = os.path.join(content_folder, "inputs", doc_name, "narrative" + file_suffix + ".md")
-animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, "animation_scenes_type" + file_suffix + ".json")
-audio_folder = os.path.join(content_folder, "audio", doc_name)
-assets_folder = os.path.join(content_folder, "assets", doc_name)
+narrative_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "narrative" + file_suffix + ".md")
+animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "animation_scenes_type" + file_suffix + ".json")
+audio_folder = os.path.join(content_folder, "audio", doc_name, orientation_folder)
+assets_folder = os.path.join(content_folder, "assets", doc_name, orientation_folder)
 # Every Blender script and still made here goes in this folder, named scene_N.py and scene_N.jpg
-renders_folder = os.path.join(content_folder, "renders", doc_name)
+renders_folder = os.path.join(content_folder, "renders", doc_name, orientation_folder)
 os.makedirs(renders_folder, exist_ok=True)
 
 # Full paths to Blender and the Claude Code CLI

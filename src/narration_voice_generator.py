@@ -6,7 +6,7 @@ import re
 import sys
 from dotenv import load_dotenv
 from elevenlabs.client import ElevenLabs
-from orientation_settings import file_suffix
+from orientation_settings import file_suffix, orientation_folder
 
 # The ElevenLabs key is read from the .env file, like the Krea key in image_generator.py
 load_dotenv()
@@ -17,7 +17,7 @@ project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The doc name is passed in as the first argument
 doc_name = sys.argv[1]
 narrative_path = sys.argv[2]
-audio_folder = os.path.join(project_folder, "audio", doc_name)
+audio_folder = os.path.join(project_folder, "audio", doc_name, orientation_folder)
 os.makedirs(audio_folder, exist_ok=True)
 
 # ElevenLabs settings - tweak these

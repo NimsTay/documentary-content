@@ -65,7 +65,7 @@ export default function FocalPointPicker({ docName, orientation, scenes, savedFo
     <div>
       <p>{savedCount} / {scenesWithImages.length} focal points saved. Click the image where the zoom should end.</p>
       <div className="focal-image-box">
-        <img src={getFileUrl("images", docName, currentScene.imageFile!)} onClick={handleImageClick} onLoad={(event) => setImageNaturalSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+        <img src={getFileUrl("images", docName, orientation, currentScene.imageFile!)} onClick={handleImageClick} onLoad={(event) => setImageNaturalSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
         {/* Red marker at the clicked or saved point */}
         {shownPoint && imageNaturalSize && <FocalMarker point={shownPoint} imageNaturalSize={imageNaturalSize} />}
       </div>

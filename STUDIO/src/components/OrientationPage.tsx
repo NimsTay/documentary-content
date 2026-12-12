@@ -74,12 +74,6 @@ export default function OrientationPage({ docName, orientation }: OrientationPag
   const allImagesDone = sceneCount > 0 && imagesDoneCount === sceneCount;
   const allAudioDone = sceneCount > 0 && audioDoneCount === sceneCount;
 
-  // Every scene with a Threejs-prompt must have its animation. A doc with no prompts is never "done", but it doesn't lock the next step
-  const threejsPromptScenes = scenes.filter((scene) => scene.hasThreejsPrompt);
-  const threejsHtmlDoneCount = threejsPromptScenes.filter((scene) => scene.threejsFile).length;
-  const noThreejsHtmlMissing = threejsHtmlDoneCount === threejsPromptScenes.length;
-  const allThreejsHtmlDone = threejsPromptScenes.length > 0 && noThreejsHtmlMissing;
-
   // Every scene must have an animator picked and saved before the next steps
   const animationScenes = docStatus.animationScenes;
   const scenesWithAnimator = animationScenes ? [...animationScenes.parallax, ...animationScenes.video, ...(animationScenes.threejs || [])] : [];
@@ -129,15 +123,14 @@ export default function OrientationPage({ docName, orientation }: OrientationPag
   const skillOutputsStep: Step = { stepNumber: 3, title: "Skill outputs", toolName: "read the results", isDone: allSkillOutputsExist, hasFailed: false, isLocked: !docStatus.narrativeExists, lockedReason: "Needs " + narrativeFileName };
   const imagesStep: Step = { stepNumber: 4, title: "Scene images", toolName: "image_generator.py", isDone: allImagesDone, hasFailed: hasJobFailed(["images"]), isLocked: !docStatus.narrativeExists, lockedReason: "Needs " + narrativeFileName };
   const narrationStep: Step = { stepNumber: 5, title: "Narration", toolName: "narration_voice_generator.py", isDone: allAudioDone, hasFailed: hasJobFailed(["narration"]), isLocked: !docStatus.narrativeExists, lockedReason: "Needs " + narrativeFileName };
-  const threejsHtmlStep: Step = { stepNumber: 6, title: "Three.js animations", toolName: "/threejs-animation-maker", isDone: allThreejsHtmlDone, hasFailed: hasJobFailed(["threejs-html"]), isLocked: !allAudioDone, lockedReason: "Needs narration for every scene, so each animation gets the right length" };
-  const animationTypesStep: Step = { stepNumber: 7, title: "Animation types", toolName: addFileSuffix("animation_scenes_type.json", orientation), isDone: animationTypesDone, hasFailed: false, isLocked: !allImagesDone || !(noThreejsHtmlMissing || animationTypesDone), lockedReason: "Needs every scene image and Three.js animation" };
-  const focalPointsStep: Step = { stepNumber: 8, title: "Focal points", toolName: addFileSuffix("focal_coords.json", orientation), isDone: focalPointsDone, hasFailed: false, isLocked: !animationTypesDone, lockedReason: "Pick and save an animation type for every scene first" };
-  const threejsStep: Step = { stepNumber: 9, title: "Three.js clips", toolName: "threejs_scene_renderer.py", isDone: threejsScenes.length > 0 && threejsScenes.every((scene) => scene.clipFile), hasFailed: hasJobFailed(["threejs"]), isLocked: videoStepsLocked, lockedReason: videoStepsLockedReason };
-  const parallaxStep: Step = { stepNumber: 10, title: "Parallax clips", toolName: "animate_parallax.py", isDone: parallaxScenes.length > 0 && parallaxScenes.every((scene) => scene.clipFile), hasFailed: hasJobFailed(["parallax"]), isLocked: videoStepsLocked, lockedReason: videoStepsLockedReason };
-  const kreaStep: Step = { stepNumber: 11, title: "Krea clips", toolName: "animate_krea.py", isDone: kreaScenes.length > 0 && kreaScenes.every((scene) => scene.clipFile), hasFailed: hasJobFailed(["krea"]), isLocked: videoStepsLocked, lockedReason: videoStepsLockedReason };
-  const finalVideoStep: Step = { stepNumber: 12, title: "Final video", toolName: "final_video_generator.py", isDone: docStatus.finalVideoExists, hasFailed: hasJobFailed(["final-video"]), isLocked: !allClipsDone, lockedReason: "Needs a clip for every scene (" + clipsDoneCount + " / " + sceneCount + " made)" };
-  const descriptionStep: Step = { stepNumber: 13, title: "YouTube description", toolName: "/youtube-description-maker", isDone: docStatus.descriptionExists, hasFailed: hasJobFailed(["description"]), isLocked: !docStatus.finalVideoExists, lockedReason: "Needs the final video" };
-  const allSteps = [storyboardStep, skillsStep, skillOutputsStep, imagesStep, narrationStep, threejsHtmlStep, animationTypesStep, focalPointsStep, threejsStep, parallaxStep, kreaStep, finalVideoStep, descriptionStep];
+  const animationTypesStep: Step = { stepNumber: 6, title: "Animation types", toolName: addFileSuffix("animation_scenes_type.json", orientation), isDone: animationTypesDone, hasFailed: false, isLocked: !allImagesDone, lockedReason: "Needs every scene image" };
+  const focalPointsStep: Step = { stepNumber: 7, title: "Focal points", toolName: addFileSuffix("focal_coords.json", orientation), isDone: focalPointsDone, hasFailed: false, isLocked: !animationTypesDone, lockedReason: "Pick and save an animation type for every scene first" };
+  const threejsStep: Step = { stepNumber: 8, title: "Three.js clips", toolName: "threejs_html_maker.py + threejs_scene_renderer.py", isDone: threejsScenes.length > 0 && threejsScenes.every((scene) => scene.clipFile), hasFailed: hasJobFailed(["threejs"]), isLocked: videoStepsLocked, lockedReason: videoStepsLockedReason };
+  const parallaxStep: Step = { stepNumber: 9, title: "Parallax clips", toolName: "animate_parallax.py", isDone: parallaxScenes.length > 0 && parallaxScenes.every((scene) => scene.clipFile), hasFailed: hasJobFailed(["parallax"]), isLocked: videoStepsLocked, lockedReason: videoStepsLockedReason };
+  const kreaStep: Step = { stepNumber: 10, title: "Krea clips", toolName: "animate_krea.py", isDone: kreaScenes.length > 0 && kreaScenes.every((scene) => scene.clipFile), hasFailed: hasJobFailed(["krea"]), isLocked: videoStepsLocked, lockedReason: videoStepsLockedReason };
+  const finalVideoStep: Step = { stepNumber: 11, title: "Final video", toolName: "final_video_generator.py", isDone: docStatus.finalVideoExists, hasFailed: hasJobFailed(["final-video"]), isLocked: !allClipsDone, lockedReason: "Needs a clip for every scene (" + clipsDoneCount + " / " + sceneCount + " made)" };
+  const descriptionStep: Step = { stepNumber: 12, title: "YouTube description", toolName: "/youtube-description-maker", isDone: docStatus.descriptionExists, hasFailed: hasJobFailed(["description"]), isLocked: !docStatus.finalVideoExists, lockedReason: "Needs the final video" };
+  const allSteps = [storyboardStep, skillsStep, skillOutputsStep, imagesStep, narrationStep, animationTypesStep, focalPointsStep, threejsStep, parallaxStep, kreaStep, finalVideoStep, descriptionStep];
 
   // ---------- the real photos tab ----------
   // It opens as soon as the real image suggestions exist, so photos can be picked while the scene images are still generating
@@ -198,20 +191,13 @@ export default function OrientationPage({ docName, orientation }: OrientationPag
         <StepSection step={imagesStep}>
           <button onClick={() => startStep("images")}>Generate images</button>
           <JobProgress job={jobs["images"]} doneCount={imagesDoneCount} totalCount={sceneCount} />
-          <ImageGallery docName={docName} scenes={scenes} />
+          <ImageGallery docName={docName} orientation={orientation} scenes={scenes} />
         </StepSection>
 
         <StepSection step={narrationStep}>
           <button onClick={() => startStep("narration")}>Generate narration</button>
           <JobProgress job={jobs["narration"]} doneCount={audioDoneCount} totalCount={sceneCount} />
-          <NarrationPlayer docName={docName} scenes={scenes} />
-        </StepSection>
-
-        <StepSection step={threejsHtmlStep}>
-          <p>Makes an animation for every scene with a Three.js prompt, one at a time and as long as its narration. Finished ones are skipped.</p>
-          {threejsPromptScenes.length === 0 && <p>No scene in {narrativeFileName} has a Three.js prompt.</p>}
-          <button onClick={() => startStep("threejs-html")}>Make Three.js animations</button>
-          <JobProgress job={jobs["threejs-html"]} doneCount={threejsHtmlDoneCount} totalCount={threejsPromptScenes.length} />
+          <NarrationPlayer docName={docName} orientation={orientation} scenes={scenes} />
         </StepSection>
 
         <StepSection step={animationTypesStep}>
@@ -225,26 +211,26 @@ export default function OrientationPage({ docName, orientation }: OrientationPag
         <StepSection step={threejsStep}>
           <button onClick={() => startStep("threejs")}>Make Three.js clips</button>
           <JobProgress job={jobs["threejs"]} doneCount={threejsScenes.filter((scene) => scene.clipFile).length} totalCount={threejsScenes.length} />
-          <VideoGallery docName={docName} scenes={threejsScenes} />
+          <VideoGallery docName={docName} orientation={orientation} scenes={threejsScenes} />
         </StepSection>
 
         <StepSection step={parallaxStep}>
           <button onClick={() => startStep("parallax")}>Animate parallax scenes</button>
           <JobProgress job={jobs["parallax"]} doneCount={parallaxScenes.filter((scene) => scene.clipFile).length} totalCount={parallaxScenes.length} />
-          <VideoGallery docName={docName} scenes={parallaxScenes} />
+          <VideoGallery docName={docName} orientation={orientation} scenes={parallaxScenes} />
         </StepSection>
 
         <StepSection step={kreaStep}>
           <button onClick={() => startStep("krea")}>Animate Krea scenes</button>
           <JobProgress job={jobs["krea"]} doneCount={kreaScenes.filter((scene) => scene.clipFile).length} totalCount={kreaScenes.length} />
-          <VideoGallery docName={docName} scenes={kreaScenes} />
+          <VideoGallery docName={docName} orientation={orientation} scenes={kreaScenes} />
         </StepSection>
 
         <StepSection step={finalVideoStep}>
           <button onClick={() => startStep("final-video")}>Make final video</button>
           <JobProgress job={jobs["final-video"]} />
           {/* The job status is added to the link so the player loads the new file once a re-render finishes */}
-          {docStatus.finalVideoExists && <video className="final-video" src={getFileUrl("videos", docName, finalVideoFileName) + "?v=" + (jobs["final-video"] ? jobs["final-video"].status : "")} controls />}
+          {docStatus.finalVideoExists && <video className="final-video" src={getFileUrl("videos", docName, orientation, finalVideoFileName) + "?v=" + (jobs["final-video"] ? jobs["final-video"].status : "")} controls />}
         </StepSection>
 
         <StepSection step={descriptionStep}>

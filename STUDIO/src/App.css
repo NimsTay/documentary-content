@@ -640,10 +640,10 @@ summary {
   gap: 28px;
 }
 
-/* The scene image and the Three.js animation side by side, in the same size */
+/* The scene image shown in the viewer */
 .viewer-pictures {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 16px;
   width: var(--viewer-width);
   max-width: 100%;

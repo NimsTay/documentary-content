@@ -19,20 +19,20 @@ import sys
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from orientation_settings import is_vertical, file_suffix, video_width, video_height
+from orientation_settings import is_vertical, file_suffix, video_width, video_height, orientation_folder
 
 # The doc name is passed in by the orchestrator
 doc_name = sys.argv[1]
 
 # Folders are found relative to this file so the script works from any directory
 content_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, "animation_scenes_type" + file_suffix + ".json")
-captions_path = os.path.join(content_folder, "inputs", doc_name, "real_images_suggestions" + file_suffix + ".md")
-audio_folder = os.path.join(content_folder, "audio", doc_name)
-real_photos_folder = os.path.join(content_folder, "images", doc_name, "real_photos")  # real photos named like scene_3.jpg are overlaid on scene 3
+animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "animation_scenes_type" + file_suffix + ".json")
+captions_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "real_images_suggestions" + file_suffix + ".md")
+audio_folder = os.path.join(content_folder, "audio", doc_name, orientation_folder)
+real_photos_folder = os.path.join(content_folder, "images", doc_name, orientation_folder, "real_photos")  # real photos named like scene_3.jpg are overlaid on scene 3
 # The Blender scripts made by blender_scenes_maker.py
-renders_folder = os.path.join(content_folder, "renders", doc_name)
-videos_folder = os.path.join(content_folder, "videos", doc_name)
+renders_folder = os.path.join(content_folder, "renders", doc_name, orientation_folder)
+videos_folder = os.path.join(content_folder, "videos", doc_name, orientation_folder)
 raw_renders_folder = os.path.join(videos_folder, "blender_renders")
 # Finished clips (render + narration) go here, scenes already in this folder are not made again
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")

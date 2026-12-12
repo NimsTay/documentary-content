@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>1933 College Football - Line of Scrimmage</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+// ---------------------------------------------------------------
+// PLAN
+// Shot: one continuous move, 0 to 15 s, then a 1.48 s hold (total 16.48 s, loops).
+// Camera: ground level on the football -> players at 7 s -> high wide look at the arches.
+// Time keys: fixed mid-afternoon sun, warm sepia grade.
+// Hero effect: depth of field rack (football -> players at 5 s -> arches at 11 s).
+// Payoff: the sun flare blooms to 60 percent in the last 3 s of the move.
+// ---------------------------------------------------------------
+
+const TOTAL_DURATION = 16.48;
+const CAMERA_MOVE_END = 15.0;
+const ASPECT = 16 / 9;
+
+// One shared uniforms object: every custom shader reads the master clock from here
+const sharedUniforms = { uTime: { value: 0 } };
+
+// ---------- helpers ----------
+const smoothstep01 = (value) => { const v = Math.min(Math.max(value, 0), 1); return v * v * (3 - 2 * v); };
+const smoothBetween = (edgeStart, edgeEnd, value) => smoothstep01((value - edgeStart) / (edgeEnd - edgeStart));
+const randomBetween = (min, max) => min + Math.random() * (max - min);
+
+// small deterministic random so the scene is identical each loop
+let seedState = 1234567;
+const seededRandom = () => { seedState = (seedState * 16807) % 2147483647; return seedState / 2147483647; };
+Math.random = seededRandom;
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.9;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.VSMShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0xe8e0c8, 0.006);
+
+// 28 mm lens, 46 degree vertical FOV
+const camera = new THREE.PerspectiveCamera(46, ASPECT, 0.05, 800);
+scene.add(camera);
+
+// ---------- lighting ----------
+const sunLight = new THREE.DirectionalLight(0xffe0a8, 3.0);
+sunLight.position.set(25, 18, 10);
+sunLight.target.position.set(0, 0, 0);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.radius = 3;
+sunLight.shadow.blurSamples = 12;
+sunLight.shadow.bias = -0.0004;
+sunLight.shadow.normalBias = 0.02;
+Object.assign(sunLight.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 5, far: 80 });
+scene.add(sunLight, sunLight.target);
+scene.add(new THREE.HemisphereLight(0x9fc4e8, 0x6f8a3c, 0.7));
+
+// ---------- materials ----------
+const grassMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
+const leatherMaterial = new THREE.MeshStandardMaterial({ color: 0x7a4a28, roughness: 0.6 });
+const leatherLightMaterial = new THREE.MeshStandardMaterial({ color: 0x9a6236, roughness: 0.6 });
+const crimsonWoolMaterial = new THREE.MeshStandardMaterial({ color: 0x8a1f2a, roughness: 1.0 });
+const orangeWoolMaterial = new THREE.MeshStandardMaterial({ color: 0xd2691e, roughness: 1.0 });
+const brickMaterial = new THREE.MeshStandardMaterial({ color: 0xb0654a, roughness: 0.85 });
+const mortarMaterial = new THREE.MeshStandardMaterial({ color: 0x7a6a58, roughness: 0.95 });
+const concreteMaterial = new THREE.MeshStandardMaterial({ color: 0xcfc7b4, roughness: 0.8 });
+const canvasPantsMaterial = new THREE.MeshStandardMaterial({ color: 0xc9b68a, roughness: 1.0 });
+const sockMaterial = new THREE.MeshStandardMaterial({ color: 0x2d2a26, roughness: 1.0 });
+const stripeMaterial = new THREE.MeshStandardMaterial({ color: 0xe9e1cc, roughness: 1.0 });
+const soleMaterial = new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.8 });
+const skinMaterial = new THREE.MeshStandardMaterial({ color: 0xd9a98a, roughness: 0.7 });
+const lipMaterial = new THREE.MeshStandardMaterial({ color: 0xa65a4e, roughness: 0.6 });
+const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x3a2a1c, roughness: 0.9 });
+const eyeMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1410, roughness: 0.4 });
+const laceMaterial = new THREE.MeshStandardMaterial({ color: 0xe8dcc0, roughness: 0.8 });
+const darkTunnelMaterial = new THREE.MeshStandardMaterial({ color: 0x15100c, roughness: 1.0 });
+
+// adds a mesh to a parent and turns on shadows
+function addMesh(parent, geometry, material, castShadow = true) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.castShadow = castShadow;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+// ---------- field: canvas grass texture with mowing stripes and yard lines ----------
+function makeFieldTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 2048; canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#6f8a3c';
+  ctx.fillRect(0, 0, 2048, 1024);
+  // mowing stripes: alternate slightly lighter and darker bands along the field length
+  for (let stripe = 0; stripe < 16; stripe++) {
+    ctx.fillStyle = stripe % 2 ? 'rgba(255,255,200,0.05)' : 'rgba(0,30,0,0.05)';
+    ctx.fillRect(stripe * 128, 0, 128, 1024);
+  }
+  // fine grass noise
+  for (let i = 0; i < 90000; i++) {
+    const shade = Math.random() * 60 - 30;
+    ctx.fillStyle = `rgba(${111 + shade},${138 + shade},${60 + shade * 0.4},0.35)`;
+    ctx.fillRect(Math.random() * 2048, Math.random() * 1024, 2, 3);
+  }
+  // chalk yard lines every 5 yards (4.57 m of the 80 m length)
+  ctx.fillStyle = 'rgba(235,230,210,0.55)';
+  for (let line = 1; line < 17; line++) ctx.fillRect(line * (2048 * 4.57 / 80) - 2, 0, 4, 1024);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+grassMaterial.map = makeFieldTexture();
+
+const fieldPlane = addMesh(scene, new THREE.PlaneGeometry(80, 40), grassMaterial, false);
+fieldPlane.rotation.x = -Math.PI / 2;
+
+// darker ground around the field so the wall stands on something
+const surroundGround = addMesh(scene, new THREE.PlaneGeometry(600, 600), new THREE.MeshStandardMaterial({ color: 0x5b7230, roughness: 1 }), false);
+surroundGround.rotation.x = -Math.PI / 2;
+surroundGround.position.y = -0.02;
+
+// ---------- grass blades near the action, swaying 0.03 m ----------
+const bladeGeometry = new THREE.BufferGeometry();
+bladeGeometry.setAttribute('position', new THREE.Float32BufferAttribute([-0.006, 0, 0, 0.006, 0, 0, 0, 0.12, 0], 3));
+bladeGeometry.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+const bladeMaterial = new THREE.MeshStandardMaterial({ color: 0x7a9645, roughness: 0.95, side: THREE.DoubleSide });
+bladeMaterial.onBeforeCompile = (shader) => {
+  shader.uniforms.uTime = sharedUniforms.uTime;
+  shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+    `#include <begin_vertex>
+     float tipAmount = position.y / 0.12;
+     float bladeWorldX = instanceMatrix[3].x;
+     float bladeWorldZ = instanceMatrix[3].z;
+     transformed.x += sin(uTime * 2.0 + bladeWorldX * 1.7 + bladeWorldZ * 1.3) * 0.03 * tipAmount;
+     transformed.z += cos(uTime * 1.7 + bladeWorldX * 1.1 - bladeWorldZ * 1.9) * 0.03 * tipAmount;`);
+};
+const BLADE_COUNT = 9000;
+const bladeMesh = new THREE.InstancedMesh(bladeGeometry, bladeMaterial, BLADE_COUNT);
+const bladeDummy = new THREE.Object3D();
+for (let i = 0; i < BLADE_COUNT; i++) {
+  bladeDummy.position.set(randomBetween(-4.5, 4.5), 0, randomBetween(-3, 5.5));
+  bladeDummy.rotation.set(randomBetween(-0.15, 0.15), Math.random() * Math.PI * 2, 0);
+  bladeDummy.scale.setScalar(randomBetween(0.7, 1.4));
+  bladeDummy.updateMatrix();
+  bladeMesh.setMatrixAt(i, bladeDummy.matrix);
+}
+bladeMesh.receiveShadow = true;
+bladeMesh.frustumCulled = false;
+scene.add(bladeMesh);
+
+// ---------- football: deformed lathe with 4 lace tubes ----------
+const FOOTBALL_HALF_LENGTH = 0.14;
+const FOOTBALL_MAX_RADIUS = 0.088;
+function footballRadiusAtAngle(angle) {
+  return FOOTBALL_MAX_RADIUS * Math.pow(Math.sin(angle), 0.78) * (1 + 0.04 * Math.cos(2 * angle));
+}
+const footballProfile = [];
+for (let i = 0; i <= 24; i++) {
+  const angle = (i / 24) * Math.PI;
+  footballProfile.push(new THREE.Vector2(footballRadiusAtAngle(angle), -FOOTBALL_HALF_LENGTH * Math.cos(angle)));
+}
+const footballGroup = new THREE.Group();
+const footballInner = new THREE.Group();
+addMesh(footballInner, new THREE.LatheGeometry(footballProfile, 24), leatherMaterial);
+// 4 lace crossbars on the top seam (local +x becomes world up after the z rotation)
+for (const laceY of [-0.045, -0.015, 0.015, 0.045]) {
+  const laceAngle = Math.acos(-laceY / FOOTBALL_HALF_LENGTH);
+  const laceX = footballRadiusAtAngle(laceAngle) + 0.002;
+  const laceCurve = new THREE.LineCurve3(new THREE.Vector3(laceX, laceY, -0.026), new THREE.Vector3(laceX, laceY, 0.026));
+  addMesh(footballInner, new THREE.TubeGeometry(laceCurve, 2, 0.004, 6), laceMaterial);
+}
+footballInner.rotation.z = Math.PI / 2;
+footballGroup.add(footballInner);
+footballGroup.rotation.y = THREE.MathUtils.degToRad(25);
+footballGroup.position.set(-0.5, 0.1, 2.2);
+scene.add(footballGroup);
+
+// ---------- leather helmet on the ground: deformed sphere with 3 stitched ridge tubes ----------
+const helmetGroup = new THREE.Group();
+const helmetRadius = 0.13;
+const helmetDome = addMesh(helmetGroup, new THREE.SphereGeometry(helmetRadius, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.72), new THREE.MeshStandardMaterial({ color: 0x7a4a28, roughness: 0.6, side: THREE.DoubleSide }));
+helmetDome.scale.set(1, 0.95, 1.12);
+const stitchMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.0035, 5, 4), laceMaterial, 3 * 2 * 18);
+const stitchDummy = new THREE.Object3D();
+let stitchIndex = 0;
+for (const ridgeAzimuth of [-0.45, 0, 0.45]) {
+  const ridgePoints = [];
+  for (let step = 0; step <= 12; step++) {
+    const polarAngle = 0.1 + (step / 12) * 1.9;
+    const r = helmetRadius * 1.02;
+    ridgePoints.push(new THREE.Vector3(r * Math.sin(polarAngle) * Math.sin(ridgeAzimuth), r * Math.cos(polarAngle) * 0.95, r * Math.sin(polarAngle) * Math.cos(ridgeAzimuth) * 1.12));
+  }
+  const ridgeCurve = new THREE.CatmullRomCurve3(ridgePoints);
+  addMesh(helmetGroup, new THREE.TubeGeometry(ridgeCurve, 30, 0.0065, 6), leatherLightMaterial);
+  // two rows of tiny stitches either side of the ridge
+  for (let stitch = 0; stitch < 18; stitch++) {
+    const point = ridgeCurve.getPoint((stitch + 0.5) / 18);
+    for (const side of [-1, 1]) {
+      stitchDummy.position.set(point.x + side * 0.011, point.y, point.z);
+      stitchDummy.updateMatrix();
+      stitchMesh.setMatrixAt(stitchIndex++, stitchDummy.matrix);
+    }
+  }
+}
+helmetGroup.add(stitchMesh);
+// lying on its side with the opening facing up and out, slightly tilted
+helmetGroup.rotation.set(0.25, 0.6, Math.PI / 2 - 0.35);
+helmetGroup.position.set(-1.0, 0.125, 2.3);
+scene.add(helmetGroup);
+
+// ---------- players ----------
+// Local body frame: facing +z, y up. Crouched top of the head is about 1.1 m.
+// A standing player is 7.5 heads tall (1.8 m / 0.24 m head).
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
+// a tapered lathe limb running from startPoint to endPoint; radii are listed start -> end
+function addLimb(parent, startPoint, endPoint, radii, material, widthScale = 1, depthScale = 1) {
+  const limbLength = startPoint.distanceTo(endPoint);
+  const profile = radii.map((radius, i) => new THREE.Vector2(radius, (i / (radii.length - 1)) * limbLength));
+  const geometry = new THREE.LatheGeometry(profile, 18);
+  geometry.scale(widthScale, 1, depthScale);
+  const limbMesh = addMesh(parent, geometry, new THREE.MeshStandardMaterial({ color: material.color, roughness: material.roughness, side: THREE.DoubleSide }));
+  limbMesh.position.copy(startPoint);
+  limbMesh.quaternion.setFromUnitVectors(UP_AXIS, endPoint.clone().sub(startPoint).normalize());
+  limbMesh.userData = { limbLength, radii };
+  return limbMesh;
+}
+
+// a thin ring (stripe or knee fold) wrapped around a limb at fraction alongLimb
+function addRingOnLimb(limbMesh, alongLimb, ringMaterial, extraRadius = 0.004, tubeRadius = 0.01) {
+  const { limbLength, radii } = limbMesh.userData;
+  const radiusIndex = alongLimb * (radii.length - 1);
+  const lower = Math.floor(radiusIndex);
+  const upper = Math.min(lower + 1, radii.length - 1);
+  const radiusHere = THREE.MathUtils.lerp(radii[lower], radii[upper], radiusIndex - lower);
+  const ring = addMesh(limbMesh, new THREE.TorusGeometry(radiusHere + extraRadius, tubeRadius, 6, 18), ringMaterial);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = alongLimb * limbLength;
+}
+
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+// builds the head: skull, jaw, nose, lips, ears, eyes, then hair or a leather helmet
+function buildHead(wearsHelmet) {
+  const head = new THREE.Group();
+  const skull = addMesh(head, new THREE.SphereGeometry(0.1, 20, 16), skinMaterial);
+  skull.scale.set(0.92, 1.1, 1.0);
+  const jaw = addMesh(head, new THREE.SphereGeometry(0.07, 16, 12), skinMaterial);
+  jaw.scale.set(0.95, 0.8, 1.0);
+  jaw.position.set(0, -0.07, 0.035);
+  const nose = addMesh(head, new THREE.ConeGeometry(0.02, 0.05, 8), skinMaterial);
+  nose.rotation.x = Math.PI / 2;
+  nose.position.set(0, -0.015, 0.105);
+  const lips = addMesh(head, new THREE.SphereGeometry(0.02, 10, 8), lipMaterial);
+  lips.scale.set(1.9, 0.5, 0.8);
+  lips.position.set(0, -0.07, 0.092);
+  for (const side of [-1, 1]) {
+    const ear = addMesh(head, new THREE.SphereGeometry(0.025, 8, 8), skinMaterial);
+    ear.scale.set(0.45, 1, 0.8);
+    ear.position.set(side * 0.095, -0.015, -0.005);
+    const eye = addMesh(head, new THREE.SphereGeometry(0.01, 6, 6), eyeMaterial);
+    eye.position.set(side * 0.037, 0.018, 0.088);
+  }
+  if (wearsHelmet) {
+    // leather cap covering the top and back of the skull, with ear flaps
+    const cap = addMesh(head, new THREE.SphereGeometry(0.113, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.6), leatherMaterial);
+    cap.rotation.x = -0.35;
+    cap.position.set(0, 0.012, -0.012);
+    for (const side of [-1, 1]) {
+      const flap = addMesh(head, new THREE.SphereGeometry(0.04, 8, 8), leatherMaterial);
+      flap.scale.set(0.4, 1, 1);
+      flap.position.set(side * 0.1, -0.02, -0.01);
+    }
+  } else {
+    // short hair cap
+    const hair = addMesh(head, new THREE.SphereGeometry(0.104, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hairMaterial);
+    hair.rotation.x = -0.45;
+    hair.position.set(0, 0.012, -0.012);
+  }
+  return head;
+}
+
+// builds a laced leather cleat with a sole, at the given ankle position
+function buildCleat(parent, ankleX) {
+  const shoe = addMesh(parent, new THREE.SphereGeometry(0.1, 14, 10), leatherMaterial);
+  shoe.scale.set(0.85, 0.6, 1.7);
+  shoe.position.set(ankleX, 0.07, 0.08);
+  const sole = addMesh(parent, new THREE.BoxGeometry(0.15, 0.025, 0.3), soleMaterial);
+  sole.position.set(ankleX, 0.0125, 0.09);
+  for (let lace = 0; lace < 3; lace++) {
+    const laceBar = addMesh(parent, new THREE.CylinderGeometry(0.004, 0.004, 0.08, 5), laceMaterial);
+    laceBar.rotation.z = Math.PI / 2;
+    laceBar.position.set(ankleX, 0.11 - lace * 0.004, 0.07 + lace * 0.03);
+  }
+}
+
+// builds one crouching player; options differ per player so the poses are uneven
+function buildPlayer(options) {
+  const { positionX, jerseyMaterial, facingYaw, standingHeight, wearsHelmet, leanForward, headPitch, kneeSpread, breathPhase } = options;
+  const player = new THREE.Group();
+  const upperBody = new THREE.Group(); // this part rises and falls with slow breathing
+  player.add(upperBody);
+
+  // legs: hip -> knee -> ankle for each side
+  for (const side of [-1, 1]) {
+    const hip = v3(0.1 * side, 0.6, -0.14);
+    const knee = v3((0.14 + kneeSpread) * side, 0.52, 0.34);
+    const ankle = v3(0.11 * side, 0.09, 0.0);
+    const thigh = addLimb(player, hip, knee, [0.1, 0.095, 0.085, 0.078], canvasPantsMaterial);
+    addRingOnLimb(thigh, 0.85, canvasPantsMaterial, 0.006, 0.012); // padded knee fold
+    addRingOnLimb(thigh, 0.7, canvasPantsMaterial, 0.004, 0.009);
+    addMesh(player, new THREE.SphereGeometry(0.09, 12, 10), canvasPantsMaterial).position.copy(knee);
+    const shin = addLimb(player, knee, ankle, [0.065, 0.056, 0.045, 0.042], sockMaterial);
+    addRingOnLimb(shin, 0.55, jerseyMaterial, 0.004, 0.011); // team colour sock stripe
+    addRingOnLimb(shin, 0.4, stripeMaterial, 0.004, 0.009);
+    addMesh(player, new THREE.SphereGeometry(0.045, 8, 8), sockMaterial).position.copy(ankle);
+    buildCleat(player, ankle.x);
+  }
+
+  // pelvis and tapered torso (waist narrower than chest)
+  const pelvis = addMesh(player, new THREE.SphereGeometry(0.17, 14, 10), canvasPantsMaterial);
+  pelvis.scale.set(1.1, 0.8, 0.9);
+  pelvis.position.set(0, 0.6, -0.14);
+  const chestPoint = v3(0, 0.88, 0.26 + leanForward);
+  addLimb(upperBody, v3(0, 0.62, -0.14), chestPoint, [0.15, 0.14, 0.16, 0.185, 0.175, 0.12], jerseyMaterial, 1.15, 0.78);
+
+  // shoulders, striped sleeves, arms (hands hide behind the knees)
+  for (const side of [-1, 1]) {
+    const shoulder = v3(0.2 * side, 0.88, 0.22 + leanForward);
+    const elbow = v3(0.25 * side, 0.63, 0.26 + leanForward * 0.5);
+    const hand = v3((0.14 + kneeSpread) * side, 0.5, 0.3);
+    addMesh(upperBody, new THREE.SphereGeometry(0.075, 12, 10), jerseyMaterial).position.copy(shoulder);
+    const upperArm = addLimb(upperBody, shoulder, elbow, [0.068, 0.06, 0.052], jerseyMaterial);
+    addRingOnLimb(upperArm, 0.45, stripeMaterial, 0.004, 0.008);
+    addRingOnLimb(upperArm, 0.7, stripeMaterial, 0.004, 0.008);
+    addMesh(upperBody, new THREE.SphereGeometry(0.052, 10, 8), jerseyMaterial).position.copy(elbow);
+    addLimb(upperBody, elbow, hand, [0.05, 0.043, 0.036], jerseyMaterial);
+    addMesh(upperBody, new THREE.SphereGeometry(0.04, 8, 8), skinMaterial).position.copy(hand);
+  }
+
+  // neck and head
+  const neckBase = v3(0, 0.9, 0.26 + leanForward);
+  const headCenter = v3(0, 1.0, 0.43 + leanForward);
+  addLimb(upperBody, neckBase, headCenter.clone().add(v3(0, -0.07, -0.03)), [0.05, 0.045, 0.045], skinMaterial);
+  const head = buildHead(wearsHelmet);
+  head.position.copy(headCenter);
+  head.rotation.x = headPitch;
+  upperBody.add(head);
+
+  player.scale.setScalar(standingHeight / 1.8);
+  player.position.set(positionX, 0, -0.5);
+  player.rotation.y = facingYaw;
+  player.userData = { upperBody, breathPhase };
+  scene.add(player);
+  return player;
+}
+
+// pair 1 (crimson, facing +x) and pair 2 (orange in leather helmets, facing -x)
+const players = [
+  buildPlayer({ positionX: -1.4, jerseyMaterial: crimsonWoolMaterial, facingYaw: Math.PI / 2, standingHeight: 1.82, wearsHelmet: false, leanForward: 0.05, headPitch: -0.3, kneeSpread: 0.02, breathPhase: 0.0 }),
+  buildPlayer({ positionX: -0.5, jerseyMaterial: crimsonWoolMaterial, facingYaw: Math.PI / 2, standingHeight: 1.75, wearsHelmet: false, leanForward: 0.02, headPitch: -0.2, kneeSpread: 0.05, breathPhase: 1.3 }),
+  buildPlayer({ positionX: 0.5, jerseyMaterial: orangeWoolMaterial, facingYaw: -Math.PI / 2, standingHeight: 1.78, wearsHelmet: true, leanForward: 0.06, headPitch: -0.25, kneeSpread: 0.0, breathPhase: 2.1 }),
+  buildPlayer({ positionX: 1.4, jerseyMaterial: orangeWoolMaterial, facingYaw: -Math.PI / 2, standingHeight: 1.85, wearsHelmet: true, leanForward: 0.03, headPitch: -0.35, kneeSpread: 0.04, breathPhase: 3.4 }),
+];
+
+// ---------- stadium wall: 9 curved panels, brick instances, concrete rim, 3 beveled arches ----------
+const WALL_RADIUS = 60;          // plan-view radius of the curve
+const WALL_PANEL_WIDTH = 10;
+const WALL_HEIGHT = 10;
+const WALL_DEPTH = 1.2;
+const RIM_THICKNESS = 0.6;
+const WALL_CENTER_Z = -30;       // wall front face sits at z=-30 in the middle
+const ARCH_PANEL_INDEXES = [3, 4, 5];
+
+// wall panel outline: rectangle, with an arched opening 5 m wide and 7 m high cut into the bottom edge
+function makePanelShape(hasArch) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-5, 0);
+  if (hasArch) {
+    shape.lineTo(-2.5, 0);
+    shape.lineTo(-2.5, 4.5);
+    shape.absarc(0, 4.5, 2.5, Math.PI, 0, true);
+    shape.lineTo(2.5, 0);
+  }
+  shape.lineTo(5, 0);
+  shape.lineTo(5, WALL_HEIGHT);
+  shape.lineTo(-5, WALL_HEIGHT);
+  shape.closePath();
+  return shape;
+}
+
+// concrete arch rim: ExtrudeGeometry with a bevel, 0.6 m wide band around the opening
+function makeArchRimGeometry() {
+  const rimShape = new THREE.Shape();
+  rimShape.moveTo(-3.1, 0);
+  rimShape.lineTo(-3.1, 4.5);
+  rimShape.absarc(0, 4.5, 3.1, Math.PI, 0, true);
+  rimShape.lineTo(3.1, 0);
+  rimShape.lineTo(2.5, 0);
+  rimShape.lineTo(2.5, 4.5);
+  rimShape.absarc(0, 4.5, 2.5, 0, Math.PI, false);
+  rimShape.lineTo(-2.5, 0);
+  rimShape.closePath();
+  return new THREE.ExtrudeGeometry(rimShape, { depth: 0.25, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.05, bevelSegments: 2, curveSegments: 32 });
+}
+
+// true if a brick centre at (x, y) on an arch panel would sit in or under the arch rim
+function isInsideArchRim(x, y) {
+  if (Math.abs(x) > 3.15) return false;
+  if (y <= 4.5) return true;
+  return x * x + (y - 4.5) * (y - 4.5) < 3.15 * 3.15;
+}
+
+const brickWidth = 0.22;
+const brickHeight = 0.07;
+const brickRows = Math.floor((WALL_HEIGHT - RIM_THICKNESS) / brickHeight);
+const bricksPerRow = Math.floor(WALL_PANEL_WIDTH / brickWidth);
+const brickMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(brickWidth - 0.01, brickHeight - 0.006, 0.05), brickMaterial, 9 * brickRows * (bricksPerRow + 1));
+brickMesh.castShadow = false;
+brickMesh.receiveShadow = false;
+const brickLocalMatrix = new THREE.Matrix4();
+const brickWorldMatrix = new THREE.Matrix4();
+const brickColor = new THREE.Color();
+let brickCount = 0;
+
+for (let panelIndex = 0; panelIndex < 9; panelIndex++) {
+  const hasArch = ARCH_PANEL_INDEXES.includes(panelIndex);
+  const panelAngle = (panelIndex - 4) * (WALL_PANEL_WIDTH / WALL_RADIUS);
+  const panel = new THREE.Group();
+  panel.position.set(WALL_RADIUS * Math.sin(panelAngle), 0, WALL_CENTER_Z + WALL_RADIUS * (1 - Math.cos(panelAngle)));
+  panel.rotation.y = -panelAngle; // faces the centre of the curve (toward the camera)
+  scene.add(panel);
+
+  // mortar-coloured wall body, extruded so its front face is at local z = 0
+  const bodyGeometry = new THREE.ExtrudeGeometry(makePanelShape(hasArch), { depth: WALL_DEPTH, bevelEnabled: false, curveSegments: 32 });
+  bodyGeometry.translate(0, 0, -WALL_DEPTH);
+  const body = addMesh(panel, bodyGeometry, mortarMaterial, false);
+  body.receiveShadow = false;
+
+  // concrete rim along the top
+  const topRim = addMesh(panel, new THREE.BoxGeometry(WALL_PANEL_WIDTH + 0.05, RIM_THICKNESS, WALL_DEPTH + 0.3), concreteMaterial, false);
+  topRim.position.set(0, WALL_HEIGHT - RIM_THICKNESS / 2, -WALL_DEPTH / 2 + 0.15);
+
+  if (hasArch) {
+    addMesh(panel, makeArchRimGeometry(), concreteMaterial, false);
+    const tunnelBack = addMesh(panel, new THREE.BoxGeometry(5.4, 7.4, 0.3), darkTunnelMaterial, false);
+    tunnelBack.position.set(0, 3.7, -WALL_DEPTH - 0.4);
+  }
+
+  // brick pattern on the front face: rows offset by half a brick
+  panel.updateMatrixWorld(true);
+  for (let row = 0; row < brickRows; row++) {
+    const rowOffset = row % 2 ? brickWidth / 2 : 0;
+    for (let column = 0; column <= bricksPerRow; column++) {
+      const brickX = -WALL_PANEL_WIDTH / 2 + brickWidth / 2 + column * brickWidth + rowOffset;
+      if (brickX > WALL_PANEL_WIDTH / 2 - brickWidth / 2 + 0.001) continue;
+      const brickY = brickHeight / 2 + row * brickHeight;
+      if (hasArch && isInsideArchRim(brickX, brickY)) continue;
+      brickLocalMatrix.makeTranslation(brickX, brickY, 0.0);
+      brickWorldMatrix.multiplyMatrices(panel.matrixWorld, brickLocalMatrix);
+      brickMesh.setMatrixAt(brickCount, brickWorldMatrix);
+      const brightness = 0.72 + Math.random() * 0.3;
+      brickColor.setRGB(brightness, brightness * (0.92 + Math.random() * 0.1), brightness * (0.9 + Math.random() * 0.12));
+      brickMesh.setColorAt(brickCount, brickColor);
+      brickCount++;
+    }
+  }
+}
+brickMesh.count = brickCount;
+brickMesh.instanceMatrix.needsUpdate = true;
+brickMesh.instanceColor.needsUpdate = true;
+brickMesh.frustumCulled = false;
+scene.add(brickMesh);
+
+// ---------- sky dome: gradient 0x5aa0e0 (top) to 0xcde3f5 (horizon) with sun glow ----------
+const nonDepthGroup = new THREE.Group(); // hidden while the depth-of-field depth pass renders
+scene.add(nonDepthGroup);
+
+const skyMaterial = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  fog: false,
+  uniforms: {
+    topColor: { value: new THREE.Color(0x5aa0e0) },
+    horizonColor: { value: new THREE.Color(0xcde3f5) },
+    belowColor: { value: new THREE.Color(0xe8e0c8) },
+    sunDirection: { value: new THREE.Vector3(25, 18, 10).normalize() },
+  },
+  vertexShader: `varying vec3 vDirection;
+    void main() { vDirection = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying vec3 vDirection;
+    uniform vec3 topColor; uniform vec3 horizonColor; uniform vec3 belowColor; uniform vec3 sunDirection;
+    void main() {
+      float elevation = vDirection.y;
+      vec3 color = mix(horizonColor, topColor, pow(clamp(elevation, 0.0, 1.0), 0.55));
+      color = mix(color, belowColor, smoothstep(0.0, -0.08, elevation));
+      float sunAmount = max(dot(normalize(vDirection), sunDirection), 0.0);
+      color += vec3(1.0, 0.82, 0.55) * (pow(sunAmount, 24.0) * 0.25 + pow(sunAmount, 400.0) * 0.8);
+      gl_FragColor = vec4(color, 1.0);
+    }`,
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), skyMaterial);
+skyDome.renderOrder = -10;
+nonDepthGroup.add(skyDome);
+
+// ---------- two drifting cloud sprites ----------
+function makeCloudTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 192;
+  const ctx = canvas.getContext('2d');
+  for (let puff = 0; puff < 26; puff++) {
+    const puffX = 110 + Math.random() * 290;
+    const puffY = 70 + Math.random() * 70 - Math.abs(puffX - 256) * 0.12;
+    const puffRadius = 30 + Math.random() * 45;
+    const gradient = ctx.createRadialGradient(puffX, puffY, 0, puffX, puffY, puffRadius);
+    gradient.addColorStop(0, 'rgba(255,248,235,0.5)');
+    gradient.addColorStop(1, 'rgba(255,248,235,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 512, 192);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+const cloudTexture = makeCloudTexture();
+const cloudSprites = [];
+for (const cloud of [{ x: -50, y: 38, z: -130, width: 90 }, { x: 45, y: 46, z: -160, width: 110 }]) {
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTexture, transparent: true, depthWrite: false, fog: false, opacity: 0.85 }));
+  sprite.position.set(cloud.x, cloud.y, cloud.z);
+  sprite.scale.set(cloud.width, cloud.width * 0.375, 1);
+  sprite.userData.startX = cloud.x;
+  nonDepthGroup.add(sprite);
+  cloudSprites.push(sprite);
+}
+
+// ---------- warm lens flare sprites (main glow and two ghosts) ----------
+function makeFlareTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  gradient.addColorStop(0, 'rgba(255,240,200,1)');
+  gradient.addColorStop(0.2, 'rgba(255,205,130,0.55)');
+  gradient.addColorStop(1, 'rgba(255,170,80,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 256, 256);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+const flareTexture = makeFlareTexture();
+const flareSprites = [];
+// positions are in camera space, along a line from the upper-right "sun" toward the frame centre
+for (const flare of [{ x: 17, y: 10, size: 26 }, { x: 7, y: 4, size: 6 }, { x: -3, y: -2, size: 10 }]) {
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: flareTexture, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, opacity: 0 }));
+  sprite.scale.set(flare.size, flare.size, 1);
+  sprite.renderOrder = 100;
+  sprite.userData = { cameraX: flare.x, cameraY: flare.y, strength: flare.size > 20 ? 1.0 : 0.35 };
+  nonDepthGroup.add(sprite);
+  flareSprites.push(sprite);
+}
+
+// ---------- dust lifting near the cleats (instanced billboard quads) ----------
+const DUST_COUNT = 56;
+const dustOriginData = new Float32Array(DUST_COUNT * 4);
+for (let i = 0; i < DUST_COUNT; i++) {
+  const owner = players[i % players.length];
+  dustOriginData[i * 4 + 0] = owner.position.x + randomBetween(-0.3, 0.3);
+  dustOriginData[i * 4 + 1] = 0.03;
+  dustOriginData[i * 4 + 2] = owner.position.z + randomBetween(-0.15, 0.4);
+  dustOriginData[i * 4 + 3] = Math.random();
+}
+const dustGeometry = new THREE.PlaneGeometry(1, 1);
+dustGeometry.setAttribute('aDustOrigin', new THREE.InstancedBufferAttribute(dustOriginData, 4));
+const dustMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  uniforms: sharedUniforms,
+  vertexShader: `attribute vec4 aDustOrigin; varying vec2 vUv; varying float vAlpha; uniform float uTime;
+    void main() {
+      float seed = aDustOrigin.w;
+      float life = fract(uTime * 0.12 + seed);
+      vec3 worldPosition = aDustOrigin.xyz + vec3(sin(seed * 40.0 + uTime * 0.6) * 0.08, life * 0.5, cos(seed * 30.0 + uTime * 0.5) * 0.08);
+      vec4 viewPosition = viewMatrix * vec4(worldPosition, 1.0);
+      viewPosition.xy += position.xy * (0.1 + 0.12 * life);
+      vUv = uv;
+      vAlpha = sin(life * 3.14159) * 0.16 * smoothstep(0.3, 1.5, -viewPosition.z);
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `varying vec2 vUv; varying float vAlpha;
+    void main() {
+      float soft = smoothstep(0.5, 0.0, length(vUv - 0.5));
+      gl_FragColor = vec4(vec3(0.85, 0.74, 0.55), soft * vAlpha);
+    }`,
+});
+const dustMesh = new THREE.InstancedMesh(dustGeometry, dustMaterial, DUST_COUNT);
+dustMesh.frustumCulled = false;
+nonDepthGroup.add(dustMesh);
+
+// ---------- post processing ----------
+const composerTarget = new THREE.WebGLRenderTarget(1920, 1080, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+// depth of field: focus distance is animated every frame
+const bokehPass = new BokehPass(scene, camera, { focus: 3, aperture: 0.0016, maxblur: 0.004 });
+// hide sky, clouds, flare and dust while the depth pass renders so they count as "far"
+const originalBokehRender = bokehPass.render.bind(bokehPass);
+bokehPass.render = (...args) => { nonDepthGroup.visible = false; originalBokehRender(...args); nonDepthGroup.visible = true; };
+composer.addPass(bokehPass);
+
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1920, 1080), 0.35, 0.4, 1.15));
+composer.addPass(new OutputPass());
+
+// final grade: warm sepia, gentle vignette, fine film grain, fade in and out
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: sharedUniforms.uTime, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uTime; uniform float uFade;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float luminance = dot(color, vec3(0.299, 0.587, 0.114));
+      vec3 sepia = luminance * vec3(1.12, 0.98, 0.78);
+      color = mix(color, sepia, 0.4) * vec3(1.04, 1.0, 0.93);
+      float distanceFromCentre = distance(vUv, vec2(0.5));
+      color *= 1.0 - 0.35 * smoothstep(0.35, 0.85, distanceFromCentre);
+      color += (hash(vUv * 1000.0 + fract(uTime) * 37.0) - 0.5) * 0.04;
+      gl_FragColor = vec4(color * uFade, 1.0);
+    }`,
+});
+composer.addPass(gradePass);
+
+// ---------- keep the canvas the largest 16:9 box that fits the window ----------
+function resizeToWindow() {
+  let width = window.innerWidth;
+  let height = Math.round(width / ASPECT);
+  if (height > window.innerHeight) { height = window.innerHeight; width = Math.round(height * ASPECT); }
+  renderer.setSize(width, height);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(width, height);
+  camera.aspect = ASPECT;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------- camera path: start, 7 s keyframe, end at 15 s ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([v3(-0.5, 0.35, 5), v3(-1.5, 2.0, 7), v3(-3, 5, 10)]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([v3(0, 0.5, 0), v3(0, 1.0, -4), v3(0, 5, -30)]);
+
+// maps time to curve position: exactly 0.5 at 7 s, gentle ease-in at the start and ease-out at the end
+function cameraCurveParameter(timeSeconds) {
+  const clamped = Math.min(timeSeconds, CAMERA_MOVE_END);
+  const linear = clamped < 7 ? 0.5 * (clamped / 7) : 0.5 + 0.5 * ((clamped - 7) / (CAMERA_MOVE_END - 7));
+  return THREE.MathUtils.lerp(linear, smoothstep01(linear), 0.6);
+}
+
+// depth of field targets: football, then the players at 5 s, then the arches at 11 s
+const focusFootball = v3(-0.5, 0.1, 2.2);
+const focusPlayers = v3(0, 0.7, -0.5);
+const focusArches = v3(0, 4, -30);
+const focusPoint = new THREE.Vector3();
+const focusInCameraSpace = new THREE.Vector3();
+
+const lookTarget = new THREE.Vector3();
+
+// ---------- master clock: everything below derives from t ----------
+function updateScene(t) {
+  sharedUniforms.uTime.value = t;
+
+  // camera with a tiny handheld sway (no roll)
+  const curveParameter = cameraCurveParameter(t);
+  camera.position.copy(cameraPositionCurve.getPoint(curveParameter));
+  camera.position.x += Math.sin(t * 0.9) * 0.01;
+  camera.position.y += Math.sin(t * 1.3 + 1.0) * 0.006;
+  cameraLookCurve.getPoint(curveParameter, lookTarget);
+  camera.lookAt(lookTarget);
+  camera.updateMatrixWorld();
+
+  // players breathe slowly: backs rise and fall 0.01 m
+  for (const player of players) {
+    player.userData.upperBody.position.y = Math.sin(t * 1.4 + player.userData.breathPhase) * 0.01;
+  }
+
+  // clouds drift 0.5 m per second
+  for (const cloud of cloudSprites) cloud.position.x = cloud.userData.startX + 0.5 * t;
+
+  // sun flare grows from 0 to 60 percent over the last 3 s of the camera move
+  const flareGrowth = smoothstep01((t - (CAMERA_MOVE_END - 3)) / 3) * 0.6;
+  for (const flare of flareSprites) {
+    flare.position.copy(camera.localToWorld(new THREE.Vector3(flare.userData.cameraX, flare.userData.cameraY, -40)));
+    flare.material.opacity = flareGrowth * flare.userData.strength;
+  }
+
+  // depth of field focus racks between the three targets
+  focusPoint.lerpVectors(focusFootball, focusPlayers, smoothBetween(4.5, 5.5, t));
+  focusPoint.lerp(focusArches, smoothBetween(10.5, 11.5, t));
+  focusInCameraSpace.copy(focusPoint);
+  camera.worldToLocal(focusInCameraSpace);
+  bokehPass.uniforms['focus'].value = -focusInCameraSpace.z;
+
+  // fade in at the start, fade out at the end of the loop
+  gradePass.uniforms.uFade.value = Math.min(smoothBetween(0, 0.5, t), 1 - smoothBetween(TOTAL_DURATION - 0.4, TOTAL_DURATION, t));
+}
+
+const startTimeMs = performance.now();
+renderer.setAnimationLoop(() => {
+  const t = ((performance.now() - startTimeMs) / 1000) % TOTAL_DURATION;
+  updateScene(t);
+  composer.render();
+});
+</script>
+</body>
+</html>

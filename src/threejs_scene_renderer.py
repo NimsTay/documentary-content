@@ -1,5 +1,5 @@
 # Makes a narrated 1080p clip for every scene picked as "threejs" in inputs/<doc_name>/animation_scenes_type.json.
-# The animations themselves (threejs_animations/<doc_name>/scene_N.html) are already made by threejs_html_maker.py, this script only does the video work.
+# It first runs threejs_html_maker.py, which makes the animations (threejs_animations/<doc_name>/scene_N.html) of those scenes.
 # For each of those scenes:
 #   1. opens the HTML in a headless Chromium (Playwright) and records it for as long as the scene's audio
 #      (the animation was made with that same length), the raw recording is kept in videos/<doc_name>/threejs_renders/
@@ -22,20 +22,20 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
-from orientation_settings import is_vertical, file_suffix, video_width, video_height
+from orientation_settings import is_vertical, file_suffix, video_width, video_height, orientation_folder
 
 # The doc name is passed in by the orchestrator
 doc_name = sys.argv[1]
 
 # Folders are found relative to this file so the script works from any directory
 content_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, "animation_scenes_type" + file_suffix + ".json")
-captions_path = os.path.join(content_folder, "inputs", doc_name, "real_images_suggestions" + file_suffix + ".md")
-audio_folder = os.path.join(content_folder, "audio", doc_name)
-real_photos_folder = os.path.join(content_folder, "images", doc_name, "real_photos")  # real photos named like scene_3.jpg are overlaid on scene 3
+animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "animation_scenes_type" + file_suffix + ".json")
+captions_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "real_images_suggestions" + file_suffix + ".md")
+audio_folder = os.path.join(content_folder, "audio", doc_name, orientation_folder)
+real_photos_folder = os.path.join(content_folder, "images", doc_name, orientation_folder, "real_photos")  # real photos named like scene_3.jpg are overlaid on scene 3
 # The HTML animations made by threejs_html_maker.py are here as scene_N.html
-html_folder = os.path.join(content_folder, "threejs_animations", doc_name)
-videos_folder = os.path.join(content_folder, "videos", doc_name)
+html_folder = os.path.join(content_folder, "threejs_animations", doc_name, orientation_folder)
+videos_folder = os.path.join(content_folder, "videos", doc_name, orientation_folder)
 raw_recordings_folder = os.path.join(videos_folder, "threejs_renders")
 # Finished clips (animation + narration) go here, scenes already in this folder are not made again
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")
@@ -229,6 +229,10 @@ def make_narrated_clip(raw_video_path, audio_path, clip_path, photo_path, captio
     # The decoder may still have unread frames, so stop it instead of waiting for it
     decoder.kill()
 
+
+# Make the HTML animations of the picked scenes first (finished ones are skipped)
+html_maker_path = os.path.join(content_folder, "src", "threejs_html_maker.py")
+subprocess.run([sys.executable, html_maker_path, doc_name, "--orientation", orientation_folder], check=True)
 
 threejs_scene_numbers = get_threejs_scene_numbers()
 print("Three.js scenes to turn into clips: " + str(threejs_scene_numbers))

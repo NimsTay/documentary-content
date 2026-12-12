@@ -5,6 +5,8 @@ description: Turns a short topic description into a ~10 minute documentary narra
 
 # Documentary Storyboard
 
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
+
 Take a short explanation of what the narrative should be about and produce a ~10 minute narrated documentary as a numbered list of storyboard scenes. 
 
 ## Input
@@ -12,7 +14,7 @@ Take a short explanation of what the narrative should be about and produce a ~10
 The user gives a sample explanation of the topic (a person, event, invention, era, etc.).
 If key facts are missing, use well-known, verifiable facts. Never invent dates, quotes, or events.
 
-Ask for the doc name if the user did not give one. It is the folder name in `documentary-content/inputs/<docName>/`.
+Ask for the doc name if the user did not give one. It is the folder name in `documentary-content/inputs/<docName>/horizontal/`.
 
 ## Length
 
@@ -125,7 +127,7 @@ Give the lesson scene the same Script, Visual prompt, Direction, and Render prom
 
 ## Credits
 
-Write every source used for the narrative to `documentary-content/inputs/<docName>/credits.txt`. If the file already exists, ask before replacing it.
+Write every source used for the narrative to `documentary-content/inputs/<docName>/horizontal/credits.txt`. If the file already exists, ask before replacing it.
 
 - Check the key facts (dates, numbers, names, quotes) with WebSearch, and read the pages that back them up.
 - List every page used, including ones the user gave. Only list pages that were actually used, never made up links.
@@ -137,8 +139,8 @@ Write every source used for the narrative to `documentary-content/inputs/<docNam
 2. Research the key facts with WebSearch, and keep track of each page used.
 3. Outline the arc: hook, key events, turning point, payoff, lesson.
 4. Keep only the exciting, important beats.
-5. Write all scenes in the format above, numbered in order, to `documentary-content/inputs/<docName>/narrative.md`. Put each scene under its own header `## Scene #N`, so every scene is clearly separated. If the file already exists, ask before replacing it.
-6. Write `credits.txt` as described in Credits. Also create `documentary-content/inputs/<docName>/animation_scenes_type.json` with these three keys, each set to an empty list, exactly like this: `{"parallax": [], "video": [], "render": []}`. Do not put any scene names in the lists. If it already exists, leave it alone, even if told to overwrite output files, because the user fills it in by hand.
+5. Write all scenes in the format above, numbered in order, to `documentary-content/inputs/<docName>/horizontal/narrative.md`. Put each scene under its own header `## Scene #N`, so every scene is clearly separated. If the file already exists, ask before replacing it.
+6. Write `credits.txt` as described in Credits. Also create `documentary-content/inputs/<docName>/horizontal/animation_scenes_type.json` with these three keys, each set to an empty list, exactly like this: `{"parallax": [], "video": [], "render": []}`. Do not put any scene names in the lists. If it already exists, leave it alone, even if told to overwrite output files, because the user fills it in by hand.
 7. Check the file before finishing:
    - Total script is about 1,500 words.
    - Every scene has Script, Visual prompt, Direction, and Render prompt.
@@ -153,6 +155,6 @@ Write every source used for the narrative to `documentary-content/inputs/<docNam
 
 ## Output
 
-Write the numbered scenes only to `documentary-content/inputs/<docName>/narrative.md`, each under a `## Scene #N` header, with each field as a list item starting with `- ` (in this order: `- Script:`, `- Visual prompt:`, `- Direction:`, `- Render prompt:`), and no preamble, closing summary or commentary in the file. Do not print the scenes in the chat.
+Write the numbered scenes only to `documentary-content/inputs/<docName>/horizontal/narrative.md`, each under a `## Scene #N` header, with each field as a list item starting with `- ` (in this order: `- Script:`, `- Visual prompt:`, `- Direction:`, `- Render prompt:`), and no preamble, closing summary or commentary in the file. Do not print the scenes in the chat.
 
 In the chat, reply with only one line saying where narrative.md and credits.txt were saved, how many scenes there are, and how many links are in credits.txt.

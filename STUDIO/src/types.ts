@@ -26,7 +26,6 @@ export type Scene = {
   scriptText: string;
   imageFile: string | null;
   hasThreejsPrompt: boolean;
-  threejsFile: string | null;
   audioFile: string | null;
   clipFile: string | null;
   realPhotoFile: string | null;

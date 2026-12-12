@@ -9,12 +9,12 @@ import re
 import sys
 from PIL import Image
 from transformers import pipeline
-from orientation_settings import file_suffix, keep_files_for_orientation
+from orientation_settings import file_suffix, orientation_folder
 
 # The doc name is passed in as the first argument
 doc_name = sys.argv[1]
-images_folder = "images/" + doc_name  # depth maps are made from the 4K images
-depth_maps_folder = "depth_maps/" + doc_name
+images_folder = "images/" + doc_name + "/" + orientation_folder  # depth maps are made from the 4K images
+depth_maps_folder = "depth_maps/" + doc_name + "/" + orientation_folder
 
 os.makedirs(depth_maps_folder, exist_ok=True)
 
@@ -22,7 +22,7 @@ os.makedirs(depth_maps_folder, exist_ok=True)
 depth_estimator = pipeline("depth-estimation", model="depth-anything/Depth-Anything-V2-Small-hf")
 
 # Go through every image in number order (scene_2 before scene_10)
-image_paths = sorted(keep_files_for_orientation(glob.glob(images_folder + "/scene_*.png")), key=lambda path: int(re.findall(r"\d+", path)[-1]))
+image_paths = sorted(glob.glob(images_folder + "/scene_*.png"), key=lambda path: int(re.findall(r"\d+", path)[-1]))
 
 for image_path in image_paths:
     scene_number = re.findall(r"\d+", image_path)[-1]

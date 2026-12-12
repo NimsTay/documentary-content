@@ -1,9 +1,11 @@
 ---
 name: blender-script-maker
-description: Takes a docName, a duration and a scene prompt (like a "Render prompt" from a documentary narrative) and writes one native Blender Python script that builds the scene, uses the user's own models from documentary-content/assets/<docName>/ and Poly Haven assets, and renders one still picture at the middle frame (or the whole video when run in video mode). Use when the user wants a Blender script or still of a scene without the Blender MCP or Forma.
+description: Takes a docName, a duration and a scene prompt (like a "Render prompt" from a documentary narrative) and writes one native Blender Python script that builds the scene, uses the user's own models from documentary-content/assets/<docName>/horizontal/ and Poly Haven assets, and renders one still picture at the middle frame (or the whole video when run in video mode). Use when the user wants a Blender script or still of a scene without the Blender MCP or Forma.
 ---
 
 # Blender Script Maker
+
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
 
 Turns one scene prompt into one Blender Python script. The script builds the scene in native Blender. By default it renders a single still at the middle frame. Run in video mode, the same script renders the whole scene as a video. Claude only writes the script. Claude never runs Blender.
 
@@ -14,9 +16,9 @@ Turns one scene prompt into one Blender Python script. The script builds the sce
    - **duration**: the scene length in seconds.
    - **scene prompt**: the render prompt. If it starts with "Using the Blender MCP" or "Using Blender", ignore that phrase.
    - **scene name**: if the prompt gives one (like `scene_7`), use it exactly. Otherwise derive a short one (lowercase, underscores) from the prompt yourself. Do not ask for it.
-   - **folders**: if the prompt gives an output folder or an assets folder, use those exact paths. Otherwise the output folder is `documentary-content/renders/<docName>/` and the assets folder is `documentary-content/assets/<docName>/`.
+   - **folders**: if the prompt gives an output folder or an assets folder, use those exact paths. Otherwise the output folder is `documentary-content/renders/<docName>/horizontal/` and the assets folder is `documentary-content/assets/<docName>/horizontal/`.
 2. List the user's models in the assets folder (recursively). Match them to the objects in the prompt by file name, so a file named `telegraph_key.glb` is used for a telegraph key. Use a matched file instead of building that object. Use only matches that clearly fit.
-3. Check `documentary-content/assets/*.fbx` for general Mixamo characters, and `documentary-content/assets/<docName>/` for characters and models made for this doc (look there first, they are more specific). Use one for each person that the prompt needs. The template's `place_mixamo_character` joins `assets_folder` and a file name, so in the script set `assets_folder` to the folder the character really is in (absolute path, not `forma_test/assets`). If none fits, build the person from simple lofted shapes.
+3. Check `documentary-content/assets/*.fbx` for general Mixamo characters, and `documentary-content/assets/<docName>/horizontal/` for characters and models made for this doc (look there first, they are more specific). Use one for each person that the prompt needs. The template's `place_mixamo_character` joins `assets_folder` and a file name, so in the script set `assets_folder` to the folder the character really is in (absolute path, not `forma_test/assets`). If none fits, build the person from simple lofted shapes.
 4. Break the prompt into objects: people, vehicles, buildings, props, ground, sky. Note the layout distances, camera, lens, motion and lighting.
 5. Write one script, `<output folder>/<sceneName>.py`. Copy the helper functions from `reference/blender_template.py` instead of writing them again: Poly Haven download, Mixamo placement, materials, camera, lights and the still render. Do not copy the Forma import from it.
 6. Do not run Blender or the script. Write the script once, carefully, without test runs.

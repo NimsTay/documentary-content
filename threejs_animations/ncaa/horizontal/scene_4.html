@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>.</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// =====================================================================
+// PLAN
+// One continuous shot, 13.36 s. Camera pushes in through 3 keyframes (0, 7/14, 1 of the duration).
+// Hero effect: depth of field that moves from the glasses to man B's face at 8/14 of the duration.
+// Payoff: B raises the blank sheet while the chandelier grows 25 percent brighter.
+// =====================================================================
+
+const DURATION = 13.36;
+const vec3 = (x, y, z) => new THREE.Vector3(x, y, z);
+const smoothstep01 = (x) => { const c = Math.min(Math.max(x, 0), 1); return c * c * (3 - 2 * c); };
+const toProfile = (pairs) => pairs.map(([radius, height]) => new THREE.Vector2(radius, height));
+
+// ---------------------------------------------------------------------
+// Renderer, scene, camera
+// ---------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+const pixelRatio = Math.min(window.devicePixelRatio, 1.6);
+renderer.setPixelRatio(pixelRatio);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.4;
+document.body.appendChild(renderer.domElement);
+
+const FOG_COLOR = 0x2a2118;
+const FOG_DENSITY = 0.02;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(FOG_COLOR);
+scene.fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY);
+
+// Soft environment only for the shine on brass, glass and polished wood
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// 50 mm lens on a full frame sensor = about 27 degrees vertical field of view
+const camera = new THREE.PerspectiveCamera(27, 16 / 9, 0.1, 40);
+
+// ---------------------------------------------------------------------
+// Texture helpers (all grayscale, tinted by the material colour)
+// ---------------------------------------------------------------------
+function makeCanvasTexture(width, height, drawFunction, repeatX, repeatY) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  drawFunction(canvas.getContext('2d'), width, height);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(repeatX, repeatY);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+// Long wavy grain lines
+function drawWoodGrain(ctx, width, height) {
+  ctx.fillStyle = '#dcdcdc';
+  ctx.fillRect(0, 0, width, height);
+  for (let line = 0; line < 170; line++) {
+    const baseY = Math.random() * height;
+    const waveSize = 1 + Math.random() * 4;
+    ctx.strokeStyle = 'rgba(90,90,90,' + (0.1 + Math.random() * 0.25) + ')';
+    ctx.lineWidth = 0.5 + Math.random() * 1.5;
+    ctx.beginPath();
+    for (let x = 0; x <= width; x += 8) ctx.lineTo(x, baseY + Math.sin(x * 0.02 + line) * waveSize);
+    ctx.stroke();
+  }
+}
+
+// Floor planks, 10 planks per tile, with dark seams
+function drawFloorPlanks(ctx, width, height) {
+  const plankHeight = height / 10;
+  for (let plank = 0; plank < 10; plank++) {
+    const brightness = 170 + Math.random() * 60;
+    ctx.fillStyle = 'rgb(' + brightness + ',' + brightness + ',' + brightness + ')';
+    ctx.fillRect(0, plank * plankHeight, width, plankHeight);
+    for (let line = 0; line < 14; line++) {
+      const y = plank * plankHeight + Math.random() * plankHeight;
+      ctx.strokeStyle = 'rgba(80,80,80,0.2)';
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y + (Math.random() - 0.5) * 6);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, plank * plankHeight, width, 2);
+    ctx.fillRect(Math.random() * width, plank * plankHeight, 2, plankHeight);
+  }
+}
+
+// One wall panel tile, 1 m wide and 3 m high
+function drawWallPanels(ctx, width, height) {
+  drawWoodGrain(ctx, width, height);
+  ctx.strokeStyle = 'rgba(20,20,20,0.85)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(width * 0.1, height * 0.04, width * 0.8, height * 0.4);
+  ctx.strokeRect(width * 0.1, height * 0.5, width * 0.8, height * 0.46);
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, 4, height);
+}
+
+// Woven wool: fine noise plus a twill pattern
+function drawWoolWeave(ctx, width, height) {
+  const imageData = ctx.createImageData(width, height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const weaveDip = (x + y) % 4 < 2 ? 0 : 28;
+      const value = 215 - weaveDip + Math.random() * 25;
+      const index = (y * width + x) * 4;
+      imageData.data[index] = imageData.data[index + 1] = imageData.data[index + 2] = value;
+      imageData.data[index + 3] = 255;
+    }
+  }
+  ctx.putImageData(imageData, 0, 0);
+}
+
+const woodGrainTexture = makeCanvasTexture(512, 512, drawWoodGrain, 2, 2);
+const floorTexture = makeCanvasTexture(512, 512, drawFloorPlanks, 7, 5);
+const wallPanelTexture = makeCanvasTexture(256, 768, drawWallPanels, 14, 1);
+const woolTexture = makeCanvasTexture(128, 128, drawWoolWeave, 5, 5);
+
+// ---------------------------------------------------------------------
+// Materials
+// ---------------------------------------------------------------------
+function standardMaterial(color, roughness, metalness = 0) {
+  const material = new THREE.MeshStandardMaterial({ color, roughness, metalness });
+  material.envMapIntensity = 0.25;
+  return material;
+}
+
+const woodMaterial = standardMaterial(0x4a2f1c, 0.5);
+woodMaterial.map = woodGrainTexture;
+woodMaterial.bumpMap = woodGrainTexture;
+woodMaterial.bumpScale = 0.4;
+
+const floorMaterial = standardMaterial(0x4a2f1c, 0.3);
+floorMaterial.map = floorTexture;
+floorMaterial.bumpMap = floorTexture;
+floorMaterial.bumpScale = 0.3;
+floorMaterial.envMapIntensity = 0.6;
+
+const wallPanelMaterial = standardMaterial(0x4a2f1c, 0.6);
+wallPanelMaterial.map = wallPanelTexture;
+wallPanelMaterial.bumpMap = wallPanelTexture;
+wallPanelMaterial.bumpScale = 1.5;
+
+const plasterMaterial = standardMaterial(0x6f6657, 0.95);
+const clothMaterial = standardMaterial(0xe8e4da, 0.95);
+clothMaterial.side = THREE.DoubleSide;
+const brassMaterial = standardMaterial(0xb08d3a, 0.3, 0.9);
+brassMaterial.envMapIntensity = 0.9;
+const skinMaterial = standardMaterial(0xd9b8a0, 0.65);
+const shirtMaterial = standardMaterial(0xf0eee8, 0.8);
+const leatherMaterial = standardMaterial(0x151210, 0.35);
+const curtainMaterial = standardMaterial(0x5a2a2a, 1.0);
+curtainMaterial.side = THREE.DoubleSide;
+
+// Crystal glass with transmission
+const glassMaterial = new THREE.MeshPhysicalMaterial({ color: 0xffffff, transmission: 0.9, roughness: 0.03, thickness: 0.01, ior: 1.5, side: THREE.DoubleSide });
+glassMaterial.envMapIntensity = 0.8;
+
+// Suits: wool weave used as colour and bump
+function makeSuitMaterial(color) {
+  const material = standardMaterial(color, 1.0);
+  material.map = woolTexture;
+  material.bumpMap = woolTexture;
+  material.bumpScale = 0.8;
+  return material;
+}
+
+// ---------------------------------------------------------------------
+// Room: floor 14 x 10 m, walls, ceiling
+// ---------------------------------------------------------------------
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 10), floorMaterial);
+floor.rotation.x = -Math.PI / 2;
+floor.userData.noCast = true;
+scene.add(floor);
+
+function addFlatWall(width, height, x, y, z, rotationY) {
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(width, height), plasterMaterial);
+  wall.position.set(x, y, z);
+  wall.rotation.y = rotationY;
+  wall.userData.noCast = true;
+  scene.add(wall);
+}
+addFlatWall(10, 4.6, -7, 2.3, 0, Math.PI / 2);
+addFlatWall(10, 4.6, 7, 2.3, 0, -Math.PI / 2);
+addFlatWall(14, 4.6, 0, 2.3, 5, Math.PI);
+const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(14, 10), plasterMaterial);
+ceiling.rotation.x = Math.PI / 2;
+ceiling.position.y = 4.6;
+ceiling.userData.noCast = true;
+scene.add(ceiling);
+
+// Back wall: wooden panels 3 m high, plaster above
+const paneledWall = new THREE.Mesh(new THREE.BoxGeometry(14, 3, 0.1), wallPanelMaterial);
+paneledWall.position.set(0, 1.5, -5.05);
+paneledWall.userData.noCast = true;
+scene.add(paneledWall);
+const upperPlasterWall = new THREE.Mesh(new THREE.BoxGeometry(14, 1.6, 0.1), plasterMaterial);
+upperPlasterWall.position.set(0, 3.8, -5.05);
+upperPlasterWall.userData.noCast = true;
+scene.add(upperPlasterWall);
+
+// Two blank frames 0.5 x 0.7 m
+function addBlankFrame(x) {
+  const frameBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.82, 0.04), woodMaterial);
+  frameBox.position.set(x, 1.7, -4.98);
+  scene.add(frameBox);
+  const blankCanvas = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.7), standardMaterial(0xd8d2c4, 0.9));
+  blankCanvas.position.set(x, 1.7, -4.955);
+  scene.add(blankCanvas);
+}
+addBlankFrame(-1.0);
+addBlankFrame(1.0);
+
+// ---------------------------------------------------------------------
+// Tall arched windows with bevelled frames and heavy curtains
+// ---------------------------------------------------------------------
+// Arch outline: straight sides then a half circle on top
+function makeArchShape(halfWidth, straightHeight) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfWidth, 0);
+  shape.lineTo(halfWidth, 0);
+  shape.lineTo(halfWidth, straightHeight);
+  shape.absarc(0, straightHeight, halfWidth, 0, Math.PI, false);
+  shape.lineTo(-halfWidth, 0);
+  return shape;
+}
+
+// Curtain: high-segment plane pushed in and out by sine folds
+function makeCurtain(centerX, foldCount) {
+  const width = 0.9;
+  const height = 3.65;
+  const geometry = new THREE.PlaneGeometry(width, height, 70, 40);
+  const positions = geometry.attributes.position;
+  for (let i = 0; i < positions.count; i++) {
+    const across = positions.getX(i) / width + 0.5;
+    const down = positions.getY(i) / height + 0.5;
+    const foldDepth = 0.06 + 0.03 * (1 - down);
+    positions.setZ(i, Math.sin(across * foldCount * Math.PI * 2) * foldDepth);
+  }
+  geometry.computeVertexNormals();
+  const curtain = new THREE.Mesh(geometry, curtainMaterial);
+  curtain.position.set(centerX, 1.9, -4.82);
+  return curtain;
+}
+
+function buildWindow(windowX) {
+  const windowGroup = new THREE.Group();
+  windowGroup.position.set(windowX, 0.15, -5.0);
+
+  // Dark night view inside the arch
+  const nightPane = new THREE.Mesh(new THREE.ShapeGeometry(makeArchShape(0.7, 2.5)), new THREE.MeshBasicMaterial({ color: 0x1a2535 }));
+  nightPane.position.z = 0.01;
+  nightPane.userData.noCast = true;
+  windowGroup.add(nightPane);
+
+  // Bevelled arch frame: outer arch with the window shape cut out
+  const frameShape = makeArchShape(0.82, 2.5);
+  frameShape.holes.push(makeArchShape(0.7, 2.5));
+  const frameGeometry = new THREE.ExtrudeGeometry(frameShape, { depth: 0.08, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 3 });
+  windowGroup.add(new THREE.Mesh(frameGeometry, woodMaterial));
+
+  // Thin bars across the glass
+  const verticalBar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 3.1, 0.03), woodMaterial);
+  verticalBar.position.set(0, 1.55, 0.05);
+  windowGroup.add(verticalBar);
+  for (const barY of [0.8, 1.6, 2.4]) {
+    const horizontalBar = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.03, 0.03), woodMaterial);
+    horizontalBar.position.set(0, barY, 0.05);
+    windowGroup.add(horizontalBar);
+  }
+  scene.add(windowGroup);
+
+  // Two curtain panels with 7 folds each = 14 folds per window
+  scene.add(makeCurtain(windowX - 0.85, 7));
+  scene.add(makeCurtain(windowX + 0.85, 7));
+  const curtainRod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 2.6, 12), brassMaterial);
+  curtainRod.rotation.z = Math.PI / 2;
+  curtainRod.position.set(windowX, 3.78, -4.82);
+  scene.add(curtainRod);
+}
+buildWindow(-3);
+buildWindow(3);
+
+// ---------------------------------------------------------------------
+// Banquet table 4.0 x 1.1 x 0.76 m with turned legs and cloth hanging 0.4 m
+// ---------------------------------------------------------------------
+const TABLE_TOP_HEIGHT = 0.766;
+
+const tableTop = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.05, 1.1), woodMaterial);
+tableTop.position.y = 0.735;
+scene.add(tableTop);
+
+const tableLegProfile = toProfile([[0.001, 0], [0.03, 0], [0.032, 0.02], [0.04, 0.05], [0.028, 0.1], [0.045, 0.16], [0.03, 0.25], [0.04, 0.33], [0.026, 0.4], [0.045, 0.48], [0.03, 0.55], [0.05, 0.62], [0.04, 0.7], [0.05, 0.73], [0.001, 0.73]]);
+const tableLegGeometry = new THREE.LatheGeometry(tableLegProfile, 20);
+for (const legX of [-1.8, 1.8]) {
+  for (const legZ of [-0.45, 0.45]) {
+    const tableLeg = new THREE.Mesh(tableLegGeometry, woodMaterial);
+    tableLeg.position.set(legX, 0, legZ);
+    scene.add(tableLeg);
+  }
+}
+
+// Cloth side: wavy hanging plane, folds grow toward the hem
+function addClothSide(sideWidth, x, z, rotationY) {
+  const geometry = new THREE.PlaneGeometry(sideWidth, 0.4, 90, 10);
+  const positions = geometry.attributes.position;
+  for (let i = 0; i < positions.count; i++) {
+    const hemAmount = 0.5 - positions.getY(i) / 0.4;
+    positions.setZ(i, Math.sin(positions.getX(i) * 16) * 0.02 * hemAmount);
+  }
+  geometry.computeVertexNormals();
+  const clothSide = new THREE.Mesh(geometry, clothMaterial);
+  clothSide.position.set(x, TABLE_TOP_HEIGHT - 0.2, z);
+  clothSide.rotation.y = rotationY;
+  scene.add(clothSide);
+}
+addClothSide(4.04, 0, 0.57, 0);
+addClothSide(4.04, 0, -0.57, Math.PI);
+addClothSide(1.14, 2.02, 0, Math.PI / 2);
+addClothSide(1.14, -2.02, 0, -Math.PI / 2);
+const clothTop = new THREE.Mesh(new THREE.PlaneGeometry(4.04, 1.14), clothMaterial);
+clothTop.rotation.x = -Math.PI / 2;
+clothTop.position.y = TABLE_TOP_HEIGHT;
+scene.add(clothTop);
+
+// ---------------------------------------------------------------------
+// Crystal glasses (0.12 m) and brass candlestick (0.4 m) with a candle
+// ---------------------------------------------------------------------
+const glassProfile = toProfile([[0.001, 0], [0.03, 0], [0.032, 0.003], [0.028, 0.006], [0.008, 0.012], [0.005, 0.03], [0.006, 0.045], [0.02, 0.056], [0.03, 0.075], [0.034, 0.095], [0.034, 0.113], [0.0335, 0.118], [0.032, 0.12], [0.0305, 0.118], [0.03, 0.113], [0.03, 0.095], [0.026, 0.075], [0.016, 0.062], [0.004, 0.058], [0.001, 0.058]]);
+const glassGeometry = new THREE.LatheGeometry(glassProfile, 32);
+for (const glassX of [-0.8, 0, 0.8]) {
+  const crystalGlass = new THREE.Mesh(glassGeometry, glassMaterial);
+  crystalGlass.position.set(glassX, TABLE_TOP_HEIGHT, 0.3);
+  crystalGlass.userData.noCast = true;
+  scene.add(crystalGlass);
+}
+
+const CANDLE_X = -1.6;
+const candlestickProfile = toProfile([[0.001, 0], [0.07, 0], [0.072, 0.008], [0.06, 0.02], [0.03, 0.05], [0.014, 0.09], [0.02, 0.14], [0.012, 0.18], [0.012, 0.24], [0.024, 0.28], [0.012, 0.31], [0.012, 0.34], [0.03, 0.37], [0.035, 0.4], [0.03, 0.4], [0.02, 0.37], [0.001, 0.37]]);
+const candlestick = new THREE.Mesh(new THREE.LatheGeometry(candlestickProfile, 32), brassMaterial);
+candlestick.position.set(CANDLE_X, TABLE_TOP_HEIGHT, 0.3);
+scene.add(candlestick);
+
+const candleWax = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.1, 16), standardMaterial(0xeee6d0, 0.6));
+candleWax.position.set(CANDLE_X, TABLE_TOP_HEIGHT + 0.45, 0.3);
+scene.add(candleWax);
+
+// Flame: bright emissive teardrop (value above the bloom threshold so it glows)
+const FLAME_BASE_Y = TABLE_TOP_HEIGHT + 0.518;
+const flameMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.75, 0.4).multiplyScalar(6) });
+const flame = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 12), flameMaterial);
+flame.scale.set(0.007, 0.018, 0.007);
+flame.position.set(CANDLE_X, FLAME_BASE_Y, 0.3);
+flame.userData.noCast = true;
+scene.add(flame);
+
+const candleLight = new THREE.PointLight(0xffb060, 1.5, 3, 2);
+candleLight.position.set(CANDLE_X, FLAME_BASE_Y + 0.03, 0.3);
+scene.add(candleLight);
+
+// ---------------------------------------------------------------------
+// Chandelier: brass ring, tube arms, 8 emissive glass drops
+// ---------------------------------------------------------------------
+const chandelierGroup = new THREE.Group();
+chandelierGroup.position.set(0, 3.2, -1);
+scene.add(chandelierGroup);
+
+const CHANDELIER_RING_RADIUS = 0.5;
+const ringPoints = [];
+for (let i = 0; i < 32; i++) {
+  const angle = (i / 32) * Math.PI * 2;
+  ringPoints.push(vec3(Math.cos(angle) * CHANDELIER_RING_RADIUS, 0, Math.sin(angle) * CHANDELIER_RING_RADIUS));
+}
+const chandelierRing = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ringPoints, true), 64, 0.015, 8, true), brassMaterial);
+chandelierGroup.add(chandelierRing);
+
+const chainRod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.4, 8), brassMaterial);
+chainRod.position.y = 0.7;
+chandelierGroup.add(chainRod);
+
+const glassDropMaterials = [];
+for (let i = 0; i < 8; i++) {
+  const angle = (i / 8) * Math.PI * 2;
+  const ringX = Math.cos(angle) * CHANDELIER_RING_RADIUS;
+  const ringZ = Math.sin(angle) * CHANDELIER_RING_RADIUS;
+
+  // Arm curves from the hub out to the ring
+  const armCurve = new THREE.CatmullRomCurve3([vec3(0, 0.12, 0), vec3(ringX * 0.4, 0.2, ringZ * 0.4), vec3(ringX * 0.8, 0.1, ringZ * 0.8), vec3(ringX, 0, ringZ)]);
+  chandelierGroup.add(new THREE.Mesh(new THREE.TubeGeometry(armCurve, 20, 0.01, 8, false), brassMaterial));
+
+  // Emissive glass drop under the ring
+  const dropMaterial = new THREE.MeshStandardMaterial({ color: 0xffe0b0, emissive: 0xffd9a0, emissiveIntensity: 1, roughness: 0.1 });
+  glassDropMaterials.push(dropMaterial);
+  const glassDrop = new THREE.Mesh(new THREE.IcosahedronGeometry(0.025, 1), dropMaterial);
+  glassDrop.scale.y = 1.6;
+  glassDrop.position.set(ringX, -0.07, ringZ);
+  chandelierGroup.add(glassDrop);
+}
+chandelierGroup.traverse((part) => { part.userData.noCast = true; });
+
+// ---------------------------------------------------------------------
+// Lights
+// ---------------------------------------------------------------------
+const chandelierLight = new THREE.PointLight(0xffd9a0, 60, 0, 2);
+chandelierLight.position.set(0, 3.1, -1);
+chandelierLight.castShadow = true;
+chandelierLight.shadow.mapSize.set(1024, 1024);
+chandelierLight.shadow.bias = -0.0008;
+chandelierLight.shadow.normalBias = 0.03;
+chandelierLight.shadow.radius = 3;
+chandelierLight.shadow.camera.near = 0.1;
+chandelierLight.shadow.camera.far = 15;
+scene.add(chandelierLight);
+
+// Cold fill light from each window
+for (const fillX of [-3, 3]) {
+  const windowFillLight = new THREE.PointLight(0x7088aa, 10, 0, 2);
+  windowFillLight.position.set(fillX, 2.0, -4.3);
+  scene.add(windowFillLight);
+}
+scene.add(new THREE.AmbientLight(0x332a22, 0.3));
+
+// ---------------------------------------------------------------------
+// People: continuous bodies, 7.5 heads tall
+// All coordinates are relative to the hip joint of each man
+// ---------------------------------------------------------------------
+const UP_AXIS = vec3(0, 1, 0);
+
+// Tapered lathe limb of unit length along Y; scaled to the real length when placed
+function makeLimbMesh(startRadius, endRadius, material) {
+  const middleRadius = (startRadius + endRadius) / 2 * 1.12;
+  const profile = toProfile([[0.001, 0], [startRadius, 0.02], [middleRadius, 0.4], [endRadius, 0.98], [0.001, 1]]);
+  return new THREE.Mesh(new THREE.LatheGeometry(profile, 14), material);
+}
+
+// Stretch and rotate a limb mesh so it runs from startPoint to endPoint
+function placeLimb(limbMesh, startPoint, endPoint) {
+  const direction = new THREE.Vector3().subVectors(endPoint, startPoint);
+  limbMesh.position.copy(startPoint);
+  limbMesh.scale.set(1, direction.length(), 1);
+  limbMesh.quaternion.setFromUnitVectors(UP_AXIS, direction.normalize());
+}
+
+function addBox(parent, material, width, height, depth, x, y, z, rotationZ = 0) {
+  const box = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material);
+  box.position.set(x, y, z);
+  box.rotation.z = rotationZ;
+  parent.add(box);
+  return box;
+}
+
+function addSphere(parent, material, radius, scaleX, scaleY, scaleZ, x, y, z) {
+  const sphere = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12), material);
+  sphere.scale.set(scaleX, scaleY, scaleZ);
+  sphere.position.set(x, y, z);
+  parent.add(sphere);
+  return sphere;
+}
+
+// Head: skull, jaw, brow ridge, eye sockets, nose, lips, ears, hair
+function buildHead(headHeight, hairStyle, hasMustache) {
+  const hh = headHeight;
+  const head = new THREE.Group();
+  const darkSkinMaterial = standardMaterial(0x6a4a40, 0.8);
+  const lipMaterial = standardMaterial(0xa8605a, 0.6);
+
+  addSphere(head, skinMaterial, 0.5 * hh, 0.68, 1, 0.88, 0, 0, 0);
+  addSphere(head, skinMaterial, 0.5 * hh, 0.56, 0.5, 0.72, 0, -0.2 * hh, 0.03 * hh);
+
+  // Brow ridge across the forehead
+  const browRidge = new THREE.Mesh(new THREE.CapsuleGeometry(0.04 * hh, 0.3 * hh, 4, 8), skinMaterial);
+  browRidge.rotation.z = Math.PI / 2;
+  browRidge.position.set(0, 0.1 * hh, 0.38 * hh);
+  head.add(browRidge);
+
+  // Eye sockets, eyeballs and irises
+  for (const sideSign of [-1, 1]) {
+    addSphere(head, darkSkinMaterial, 0.06 * hh, 1.2, 0.8, 0.5, sideSign * 0.12 * hh, 0.06 * hh, 0.4 * hh);
+    addSphere(head, shirtMaterial, 0.03 * hh, 1, 0.8, 0.6, sideSign * 0.12 * hh, 0.06 * hh, 0.425 * hh);
+    addSphere(head, leatherMaterial, 0.015 * hh, 1, 1, 0.6, sideSign * 0.12 * hh, 0.06 * hh, 0.44 * hh);
+    addSphere(head, skinMaterial, 0.06 * hh, 0.3, 1, 0.7, sideSign * 0.34 * hh, 0, 0);
+  }
+
+  // Nose bridge and nose
+  addBox(head, skinMaterial, 0.05 * hh, 0.14 * hh, 0.05 * hh, 0, 0.03 * hh, 0.41 * hh);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.05 * hh, 0.18 * hh, 6), skinMaterial);
+  nose.rotation.x = Math.PI / 2;
+  nose.position.set(0, -0.05 * hh, 0.36 * hh);
+  head.add(nose);
+
+  // Lips
+  addSphere(head, lipMaterial, 0.1 * hh, 1, 0.25, 0.3, 0, -0.2 * hh, 0.4 * hh);
+  addSphere(head, lipMaterial, 0.09 * hh, 1, 0.3, 0.3, 0, -0.25 * hh, 0.395 * hh);
+
+  // Hair: a cap tilted backwards; a bigger tilt exposes more forehead
+  const hairColors = { slicked: 0x15120f, receding: 0x8a8a88, wavy: 0x4a3222 };
+  const hairRoughness = { slicked: 0.35, receding: 0.8, wavy: 0.7 };
+  const hairTilt = { slicked: -0.25, receding: -0.65, wavy: -0.2 };
+  const hairMaterial = standardMaterial(hairColors[hairStyle], hairRoughness[hairStyle]);
+  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.52 * hh, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMaterial);
+  hairCap.scale.set(0.7, 1.02, 0.92);
+  hairCap.rotation.x = hairTilt[hairStyle];
+  head.add(hairCap);
+
+  // Wavy hair: bumps scattered over the top
+  if (hairStyle === 'wavy') {
+    for (let i = 0; i < 18; i++) {
+      const bumpTheta = 0.3 + (i % 6) * 0.11;
+      const bumpPhi = i * 0.9;
+      const bumpX = Math.sin(bumpTheta) * Math.cos(bumpPhi) * 0.52 * 0.7 * hh;
+      const bumpY = Math.cos(bumpTheta) * 0.52 * 1.02 * hh;
+      const bumpZ = Math.sin(bumpTheta) * Math.sin(bumpPhi) * 0.52 * 0.92 * hh;
+      addSphere(head, hairMaterial, 0.09 * hh, 1.2, 0.7, 1.2, bumpX, bumpY, bumpZ);
+    }
+  }
+
+  // Thin mustache
+  if (hasMustache) addBox(head, standardMaterial(0x6a6a68, 0.8), 0.15 * hh, 0.025 * hh, 0.03 * hh, 0, -0.155 * hh, 0.42 * hh);
+  return head;
+}
+
+// Arm made of upper arm, forearm and an elbow ball with fabric fold rings
+function buildArm(parent, suitMaterial, H) {
+  const upperArm = makeLimbMesh(0.04 * H, 0.034 * H, suitMaterial);
+  const foreArm = makeLimbMesh(0.034 * H, 0.025 * H, suitMaterial);
+  const elbowGroup = new THREE.Group();
+  addSphere(elbowGroup, suitMaterial, 0.034 * H, 1, 1, 1, 0, 0, 0);
+  for (const foldOffset of [-0.012, 0.012]) {
+    const foldRing = new THREE.Mesh(new THREE.TorusGeometry(0.033 * H, 0.005 * H, 8, 20), suitMaterial);
+    foldRing.rotation.x = Math.PI / 2;
+    foldRing.position.y = foldOffset * H;
+    elbowGroup.add(foldRing);
+  }
+  parent.add(upperArm, foreArm, elbowGroup);
+  return { upperArm, foreArm, elbowGroup };
+}
+
+function poseArm(arm, shoulderPoint, elbowPoint, wristPoint) {
+  placeLimb(arm.upperArm, shoulderPoint, elbowPoint);
+  placeLimb(arm.foreArm, elbowPoint, wristPoint);
+  arm.elbowGroup.position.copy(elbowPoint);
+}
+
+// Oxford shoe: leather upper over a darker sole
+function addShoe(parent, H, x, floorLevel, z) {
+  const soleMaterial = standardMaterial(0x0c0a08, 0.7);
+  addBox(parent, soleMaterial, 0.05 * H, 0.01 * H, 0.155 * H, x, floorLevel + 0.005 * H, z);
+  addSphere(parent, leatherMaterial, 1, 0.026 * H, 0.028 * H, 0.07 * H, x, floorLevel + 0.03 * H, z);
+}
+
+// B's right hand: palm, four fingers and a thumb gripping the sheet
+function buildPaperHand(H) {
+  const handGroup = new THREE.Group();
+  addBox(handGroup, skinMaterial, 0.085, 0.1, 0.03, 0, 0.045, -0.02);
+  for (let finger = 0; finger < 4; finger++) {
+    const fingerMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.05, 4, 8), skinMaterial);
+    fingerMesh.position.set(-0.03 + finger * 0.02, 0.075, 0.016);
+    handGroup.add(fingerMesh);
+  }
+  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.045, 4, 8), skinMaterial);
+  thumb.position.set(0.05, 0.06, 0.012);
+  thumb.rotation.z = 0.6;
+  handGroup.add(thumb);
+
+  // Blank sheet 0.3 x 0.22 m, held at its lower edge
+  const paper = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.22), new THREE.MeshStandardMaterial({ color: 0xf2efe6, roughness: 0.9, side: THREE.DoubleSide }));
+  paper.position.set(0, 0.16, 0);
+  handGroup.add(paper);
+  handGroup.rotation.x = -0.4;
+  return handGroup;
+}
+
+function buildMan(config) {
+  const { bodyHeight: H, isSitting, suitColor, hairStyle, hasMustache, positionX } = config;
+  const headHeight = H / 7.5;
+  const hipHeight = isSitting ? 0.5 : 0.53 * H;
+  const floorLevel = -hipHeight;
+  const suitMaterial = makeSuitMaterial(suitColor);
+  const vestMaterial = makeSuitMaterial(new THREE.Color(suitColor).multiplyScalar(1.35).getHex());
+  const tieMaterial = standardMaterial(0x1c1c1c, 0.7);
+
+  const root = new THREE.Group();
+  root.position.set(positionX, hipHeight, -0.9);
+  const upperBody = new THREE.Group();
+  root.add(upperBody);
+
+  // Torso: tapered lathe, narrower at the waist, wider at the chest
+  const chestGroup = new THREE.Group();
+  upperBody.add(chestGroup);
+  const torsoProfile = toProfile([[0.001, -0.04], [0.09, -0.03], [0.088, 0], [0.083, 0.08], [0.095, 0.18], [0.1, 0.24], [0.085, 0.285], [0.05, 0.31], [0.001, 0.315]]).map((point) => new THREE.Vector2(point.x * H, point.y * H));
+  const torso = new THREE.Mesh(new THREE.LatheGeometry(torsoProfile, 28), suitMaterial);
+  torso.scale.set(1.15, 1, 0.62);
+  chestGroup.add(torso);
+
+  // Vest, white shirt, narrow tie, wide lapels, buttons on the front of the chest
+  addBox(chestGroup, vestMaterial, 0.085 * H, 0.12 * H, 0.004 * H, 0, 0.1 * H, 0.064 * H);
+  addBox(chestGroup, shirtMaterial, 0.05 * H, 0.1 * H, 0.004 * H, 0, 0.215 * H, 0.066 * H);
+  addBox(chestGroup, tieMaterial, 0.014 * H, 0.17 * H, 0.004 * H, 0, 0.17 * H, 0.069 * H);
+  addBox(chestGroup, suitMaterial, 0.045 * H, 0.16 * H, 0.006 * H, 0.045 * H, 0.2 * H, 0.071 * H, -0.3);
+  addBox(chestGroup, suitMaterial, 0.045 * H, 0.16 * H, 0.006 * H, -0.045 * H, 0.2 * H, 0.071 * H, 0.3);
+  for (const buttonHeight of [0.06, 0.09, 0.12]) addSphere(chestGroup, leatherMaterial, 0.006 * H, 1, 1, 0.6, 0, buttonHeight * H, 0.068 * H);
+  for (const buttonHeight of [0.02, 0.05]) addSphere(chestGroup, leatherMaterial, 0.007 * H, 1, 1, 0.6, 0.015 * H, buttonHeight * H, 0.067 * H);
+
+  // Pelvis, neck and white collar
+  addSphere(upperBody, suitMaterial, 0.1 * H, 1.1, 0.8, 0.7, 0, -0.02 * H, 0);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.026 * H, 0.03 * H, 0.09 * H, 14), skinMaterial);
+  neck.position.y = 0.33 * H;
+  upperBody.add(neck);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.033 * H, 0.008 * H, 8, 20), shirtMaterial);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.y = 0.305 * H;
+  upperBody.add(collar);
+
+  // Head
+  const headGroup = buildHead(headHeight, hairStyle, hasMustache);
+  headGroup.position.set(0, 0.405 * H, 0.01 * H);
+  upperBody.add(headGroup);
+
+  // Arms: sloped shoulders and arm poses (left arm = -x side)
+  const arms = {};
+  for (const sideSign of [-1, 1]) {
+    const shoulderPoint = vec3(sideSign * 0.125 * H, 0.28 * H, 0);
+    addSphere(upperBody, suitMaterial, 0.045 * H, 1, 0.9, 1, shoulderPoint.x, shoulderPoint.y, shoulderPoint.z);
+    arms[sideSign] = { shoulderPoint, parts: buildArm(upperBody, suitMaterial, H) };
+  }
+
+  // Hands in the lap hidden under the table (sitting men)
+  const hiddenElbowPoint = (sideSign) => vec3(sideSign * 0.14 * H, 0.1 * H, -0.02 * H);
+  const hiddenWristPoint = (sideSign) => vec3(sideSign * 0.08 * H, 0.05 * H, 0.12 * H);
+  const poseHiddenArm = (sideSign) => {
+    poseArm(arms[sideSign].parts, arms[sideSign].shoulderPoint, hiddenElbowPoint(sideSign), hiddenWristPoint(sideSign));
+    const hiddenHandPoint = hiddenWristPoint(sideSign);
+    addSphere(upperBody, skinMaterial, 0.03 * H, 1, 0.7, 1.3, hiddenHandPoint.x, hiddenHandPoint.y, hiddenHandPoint.z + 0.02 * H);
+  };
+
+  let paperHand = null;
+  if (isSitting) {
+    poseHiddenArm(-1);
+    poseHiddenArm(1);
+  } else {
+    // Standing man: right hand (negative x) holds the sheet, left hand hidden behind his back
+    poseHiddenArm(1);
+    poseArm(arms[1].parts, arms[1].shoulderPoint, vec3(0.2 * H, 0.1 * H, -0.04 * H), vec3(0.06 * H, 0.04 * H, -0.09 * H));
+    addSphere(upperBody, skinMaterial, 0.03 * H, 1, 0.7, 1, 0.06 * H, 0.04 * H, -0.1 * H);
+    paperHand = buildPaperHand(H);
+    upperBody.add(paperHand);
+  }
+
+  // Legs: thigh, knee and shin in suit trousers, plus shoes
+  const hipOffsetX = 0.09 * H;
+  for (const sideSign of [-1, 1]) {
+    const hipPoint = vec3(sideSign * hipOffsetX, 0, 0);
+    const kneePoint = isSitting ? vec3(sideSign * hipOffsetX, 0.02, 0.235 * H) : vec3(sideSign * hipOffsetX, -0.245 * H, 0.01 * H);
+    const anklePoint = isSitting ? vec3(sideSign * hipOffsetX, floorLevel + 0.04 * H, 0.245 * H) : vec3(sideSign * hipOffsetX, floorLevel + 0.04 * H, 0);
+    const thigh = makeLimbMesh(0.062 * H, 0.046 * H, suitMaterial);
+    const shin = makeLimbMesh(0.045 * H, 0.032 * H, suitMaterial);
+    placeLimb(thigh, hipPoint, kneePoint);
+    placeLimb(shin, kneePoint, anklePoint);
+    root.add(thigh, shin);
+    addSphere(root, suitMaterial, 0.062 * H, 1, 1, 1, hipPoint.x, hipPoint.y, hipPoint.z);
+    addSphere(root, suitMaterial, 0.045 * H, 1, 1, 1, kneePoint.x, kneePoint.y, kneePoint.z);
+    addShoe(root, H, anklePoint.x, floorLevel, anklePoint.z + 0.04 * H);
+  }
+
+  scene.add(root);
+  return { root, upperBody, chestGroup, headGroup, arms, paperHand, H };
+}
+
+// Simple wooden chair for the seated men
+function buildChair(x) {
+  addBox(scene, woodMaterial, 0.46, 0.04, 0.46, x, 0.4, -0.83);
+  for (const postX of [-0.2, 0.2]) addBox(scene, woodMaterial, 0.04, 0.55, 0.04, x + postX, 0.7, -1.04);
+  addBox(scene, woodMaterial, 0.4, 0.25, 0.03, x, 0.82, -1.04);
+  for (const legX of [-0.19, 0.19]) {
+    for (const legZ of [-1.02, -0.64]) addBox(scene, woodMaterial, 0.04, 0.38, 0.04, x + legX, 0.19, legZ);
+  }
+}
+buildChair(-1.0);
+buildChair(1.0);
+
+const manA = buildMan({ bodyHeight: 1.78, isSitting: true, suitColor: 0x2a2a2e, hairStyle: 'slicked', hasMustache: false, positionX: -1.0 });
+const manB = buildMan({ bodyHeight: 1.82, isSitting: false, suitColor: 0x3a3a40, hairStyle: 'receding', hasMustache: true, positionX: 0 });
+const manC = buildMan({ bodyHeight: 1.75, isSitting: true, suitColor: 0x4a4036, hairStyle: 'wavy', hasMustache: false, positionX: 1.0 });
+
+// B's right arm (negative x): shoulder, elbow and wrist, with the lift animation applied each frame
+const manBRightArm = manB.arms[-1];
+const manBHeight = manB.H;
+const paperElbowStart = vec3(-0.26, 0.15, -0.05);
+const paperWristStart = vec3(-0.17, 0.27, 0.36);
+
+// Shadows: everything casts and receives unless marked
+scene.traverse((object) => {
+  if (!object.isMesh) return;
+  object.castShadow = !object.userData.noCast;
+  object.receiveShadow = true;
+});
+
+// ---------------------------------------------------------------------
+// Dust motes: instanced billboard quads, drifting 0.05 m per second
+// ---------------------------------------------------------------------
+const DUST_COUNT = 160;
+const dustBasePositions = new Float32Array(DUST_COUNT * 3);
+const dustPhases = new Float32Array(DUST_COUNT);
+for (let i = 0; i < DUST_COUNT; i++) {
+  dustBasePositions[i * 3] = -3.5 + Math.random() * 7;
+  dustBasePositions[i * 3 + 1] = 0.3 + Math.random() * 2.8;
+  dustBasePositions[i * 3 + 2] = -3.5 + Math.random() * 8.5;
+  dustPhases[i] = Math.random() * 6.28;
+}
+const dustQuad = new THREE.PlaneGeometry(1, 1);
+const dustGeometry = new THREE.InstancedBufferGeometry();
+dustGeometry.index = dustQuad.index;
+dustGeometry.setAttribute('position', dustQuad.attributes.position);
+dustGeometry.setAttribute('uv', dustQuad.attributes.uv);
+dustGeometry.setAttribute('basePosition', new THREE.InstancedBufferAttribute(dustBasePositions, 3));
+dustGeometry.setAttribute('phase', new THREE.InstancedBufferAttribute(dustPhases, 1));
+dustGeometry.instanceCount = DUST_COUNT;
+
+const dustUniforms = { time: { value: 0 }, fogDensity: { value: FOG_DENSITY } };
+const dustMaterial = new THREE.ShaderMaterial({
+  uniforms: dustUniforms,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 basePosition;
+    attribute float phase;
+    uniform float time;
+    uniform float fogDensity;
+    varying vec2 vUv;
+    varying float vAlpha;
+    void main() {
+      // Drift 0.05 m per second, wrapped inside a box around the table
+      vec3 boxMin = vec3(-3.5, 0.3, -3.5);
+      vec3 boxSize = vec3(7.0, 2.8, 8.5);
+      vec3 driftVelocity = vec3(0.03, 0.04, 0.0);
+      vec3 worldCenter = mod(basePosition + driftVelocity * time - boxMin, boxSize) + boxMin;
+      vec4 viewCenter = viewMatrix * vec4(worldCenter, 1.0);
+      viewCenter.xy += position.xy * 0.014;
+      gl_Position = projectionMatrix * viewCenter;
+      float distanceToCamera = -viewCenter.z;
+      float nearFade = smoothstep(0.5, 1.5, distanceToCamera);
+      float fogFactor = 1.0 - exp(-fogDensity * fogDensity * distanceToCamera * distanceToCamera);
+      float twinkle = 0.6 + 0.4 * sin(time * 0.8 + phase);
+      vAlpha = nearFade * (1.0 - fogFactor) * twinkle * 0.35;
+      vUv = uv;
+    }
+  `,
+  fragmentShader: `
+    varying vec2 vUv;
+    varying float vAlpha;
+    void main() {
+      float softCircle = smoothstep(0.5, 0.0, length(vUv - 0.5));
+      gl_FragColor = vec4(vec3(1.0, 0.85, 0.6) * softCircle * vAlpha, 1.0);
+    }
+  `
+});
+const dustMotes = new THREE.Mesh(dustGeometry, dustMaterial);
+dustMotes.frustumCulled = false;
+scene.add(dustMotes);
+
+// ---------------------------------------------------------------------
+// Post processing: render, depth of field, bloom, tone map, grade
+// ---------------------------------------------------------------------
+const renderTarget = new THREE.WebGLRenderTarget(1920, 1080, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.setPixelRatio(pixelRatio);
+composer.addPass(new RenderPass(scene, camera));
+
+const depthOfFieldPass = new BokehPass(scene, camera, { focus: 5, aperture: 0.004, maxblur: 0.005 });
+composer.addPass(depthOfFieldPass);
+
+// Bloom threshold is high because the scene is lit in raw HDR before the exposure is applied
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1920, 1080), 0.4, 0.4, 3.2));
+composer.addPass(new OutputPass());
+
+// Soft black and white grade with vignette, grain and fade in and out
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, fade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float time;
+    uniform float fade;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float gray = dot(color, vec3(0.299, 0.587, 0.114));
+      gray = mix(gray, smoothstep(0.0, 1.0, gray), 0.35);
+      gray = gray * 0.96 + 0.025;
+      float distanceFromCenter = distance(vUv, vec2(0.5));
+      gray *= 1.0 - smoothstep(0.35, 0.85, distanceFromCenter) * 0.5;
+      gray += (hash(vUv * vec2(1920.0, 1080.0) + fract(time) * 100.0) - 0.5) * 0.045;
+      gray *= fade;
+      gl_FragColor = vec4(vec3(gray), 1.0);
+    }
+  `
+});
+composer.addPass(gradePass);
+
+// Canvas: largest 16:9 box that fits the window, centred
+function resizeToWindow() {
+  const canvasWidth = Math.min(window.innerWidth, window.innerHeight * 16 / 9);
+  const canvasHeight = canvasWidth * 9 / 16;
+  renderer.setSize(canvasWidth, canvasHeight);
+  composer.setSize(canvasWidth, canvasHeight);
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------------------------------------------------------------------
+// Camera path: 3 keyframes at 0, 50 percent (7 s of 14) and 100 percent
+// ---------------------------------------------------------------------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([vec3(-1.0, 1.2, 4.5), vec3(-0.3, 1.25, 3.2), vec3(0.6, 1.4, 2.2)]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([vec3(0, 1.1, -0.5), vec3(0, 1.5, -0.9), vec3(0, 1.65, -0.9)]);
+
+function updateCamera(t) {
+  const progress = t / DURATION;
+  const easedProgress = progress * progress * (3 - 2 * progress);
+  camera.position.copy(cameraPositionCurve.getPoint(easedProgress));
+  // Very small handheld sway
+  camera.position.x += Math.sin(t * 0.9) * 0.004;
+  camera.position.y += Math.sin(t * 0.7 + 1) * 0.003;
+  camera.lookAt(cameraLookCurve.getPoint(easedProgress));
+}
+
+// Focus on the glasses, then shift to B's face at 8/14 of the duration
+const glassesFocusPoint = vec3(0, 0.83, 0.3);
+const manBFacePoint = vec3(0, 1.7, -0.8);
+const focusShiftTime = DURATION * 8 / 14;
+function updateDepthOfField(t) {
+  const shiftAmount = smoothstep01((t - (focusShiftTime - 0.4)) / 0.8);
+  const focusPoint = glassesFocusPoint.clone().lerp(manBFacePoint, shiftAmount);
+  depthOfFieldPass.uniforms.focus.value = camera.position.distanceTo(focusPoint);
+}
+
+// ---------------------------------------------------------------------
+// Animation of people, candle, chandelier
+// ---------------------------------------------------------------------
+function updateMan(man, t, phase) {
+  // Breathing: chest grows and shrinks every 4 seconds
+  const breath = Math.sin(t * Math.PI * 2 / 4 + phase);
+  man.chestGroup.scale.set(1 + 0.006 * breath, 1 + 0.01 * breath, 1 + 0.015 * breath);
+  // Slow weight shift
+  man.upperBody.rotation.z = 0.015 * Math.sin(t * 0.45 + phase);
+  man.upperBody.position.x = 0.01 * Math.sin(t * 0.45 + phase);
+  man.headGroup.position.y = 0.405 * man.H + 0.002 * breath;
+}
+
+// B raises the sheet by 0.1 m; arm and hand follow
+function updatePaperLift(t) {
+  const liftAmount = 0.1 * smoothstep01((t / DURATION - 0.25) / 0.3);
+  const H = manBHeight;
+  const elbowPoint = paperElbowStart.clone();
+  const wristPoint = paperWristStart.clone();
+  elbowPoint.y += liftAmount * 0.6;
+  wristPoint.y += liftAmount;
+  poseArm(manBRightArm.parts, manBRightArm.shoulderPoint, elbowPoint, wristPoint);
+  manB.paperHand.position.copy(wristPoint);
+}
+
+const manAHeadTarget = vec3(0, 1.7, -0.8);
+function updateHeads() {
+  manA.headGroup.lookAt(manAHeadTarget);
+  manB.headGroup.lookAt(camera.position);
+  manC.headGroup.lookAt(camera.position);
+}
+
+function updateCandle(t) {
+  // Sway up to 0.01 m with a small flicker in height
+  const sway = 0.6 * Math.sin(t * 9) + 0.4 * Math.sin(t * 14.3 + 1);
+  flame.position.x = CANDLE_X + 0.01 * sway;
+  flame.scale.y = 0.018 * (1 + 0.15 * Math.sin(t * 17));
+  candleLight.intensity = 1.5 * (1 + 0.1 * sway);
+}
+
+function updateChandelier(t) {
+  // Light grows 25 percent over the scene
+  chandelierLight.intensity = 60 * (1 + 0.25 * (t / DURATION));
+  // Each drop sparkles once per second, offset from its neighbour
+  glassDropMaterials.forEach((dropMaterial, index) => {
+    const sparkle = Math.pow(Math.max(0, Math.sin(Math.PI * 2 * (t + index / 8))), 6);
+    dropMaterial.emissiveIntensity = 0.8 + 2.0 * sparkle;
+  });
+}
+
+// ---------------------------------------------------------------------
+// Master clock: everything comes from t, then loops
+// ---------------------------------------------------------------------
+const startTime = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const now = (performance.now() - startTime) / 1000;
+  const t = now % DURATION;
+
+  updateCamera(t);
+  updateMan(manA, t, 0);
+  updateMan(manB, t, 2);
+  updateMan(manC, t, 4);
+  updatePaperLift(t);
+  updateHeads();
+  updateCandle(t);
+  updateChandelier(t);
+  updateDepthOfField(t);
+
+  dustUniforms.time.value = t;
+  gradePass.uniforms.time.value = now;
+  gradePass.uniforms.fade.value = smoothstep01(t / 0.6) * (1 - smoothstep01((t - (DURATION - 0.5)) / 0.5));
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

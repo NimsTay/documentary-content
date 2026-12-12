@@ -5,6 +5,8 @@ description: Takes a documentary narrative made of numbered scenes (Script, Visu
 
 # Commons Image Suggester
 
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
+
 ## Input
 
 A narrative made of scenes in this format (repeated, e.g. "Scene #31"):
@@ -76,6 +78,6 @@ Rules: if up to 3 files
  <a href="https://commons.wikimedia.org/wiki/File:Grand_Theft_Auto_IV_GameSpot_launch_(Las_Vegas).jpg">Chris Ainsworth</a>, <a href="https://creativecommons.org/licenses/by-sa/2.0">CC BY-SA 2.0</a>, via Wikimedia Commons
 
 
-Ask the user for the doc name if it is not known. Save the output md to `documentary-content/inputs/<docName>/real_images_suggestions.md`. Do not print anything in chat. Only save the file.
+Ask the user for the doc name if it is not known. Save the output md to `documentary-content/inputs/<docName>/horizontal/real_images_suggestions.md`. Do not print anything in chat. Only save the file.
 
 Do not download any photos. Only give the suggestions, file names, links, licenses, attributions and captions.

@@ -1,7 +1,7 @@
-# Reads inputs/<doc_name>/real_images_suggestions.md and prints the "Image Attribution:" part of the video description.
+# Reads inputs/<doc_name>/horizontal/real_images_suggestions.md and prints the "Image Attribution:" part of the video description.
 # Run from the documentary-content folder:
 #   python ~/.claude/skills/youtube-description-maker/description_attribution_generator.py <doc_name>
-# Add --orientation vertical for the mobile version: it reads real_images_suggestions-mobile.md
+# Add --orientation vertical for the mobile version: it reads inputs/<doc_name>/vertical/real_images_suggestions-mobile.md
 import re
 import sys
 from urllib.parse import unquote
@@ -10,7 +10,9 @@ from urllib.parse import unquote
 doc_name = sys.argv[1]
 # Vertical (mobile) files have -mobile at the end of their names
 file_suffix = "-mobile" if "vertical" in sys.argv[2:] else ""
-suggestions_path = "inputs/" + doc_name + "/real_images_suggestions" + file_suffix + ".md"
+# Every docName folder has a horizontal and a vertical subfolder
+orientation_folder = "vertical" if "vertical" in sys.argv[2:] else "horizontal"
+suggestions_path = "inputs/" + doc_name + "/" + orientation_folder + "/real_images_suggestions" + file_suffix + ".md"
 
 with open(suggestions_path, encoding="utf-8") as suggestions_file:
     suggestions_text = suggestions_file.read()

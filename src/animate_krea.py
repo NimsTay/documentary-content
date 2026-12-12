@@ -21,7 +21,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import requests
 from dotenv import load_dotenv
-from orientation_settings import is_vertical, file_suffix, video_width, video_height, screen_ratio, keep_files_for_orientation
+from orientation_settings import is_vertical, file_suffix, video_width, video_height, screen_ratio, orientation_folder
 load_dotenv()
 
 # Krea API settings (set KREA_KEY in your .env)
@@ -63,17 +63,17 @@ video_scenes = sys.argv[3:]
 
 # Folders are found relative to this file so the script works from any directory
 CONTENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-images_folder = os.path.join(CONTENT_ROOT, "images", doc_name)
+images_folder = os.path.join(CONTENT_ROOT, "images", doc_name, orientation_folder)
 real_photos_folder = os.path.join(images_folder, "real_photos")
-audio_folder = os.path.join(CONTENT_ROOT, "audio", doc_name)
-videos_folder = os.path.join(CONTENT_ROOT, "videos", doc_name)
+audio_folder = os.path.join(CONTENT_ROOT, "audio", doc_name, orientation_folder)
+videos_folder = os.path.join(CONTENT_ROOT, "videos", doc_name, orientation_folder)
 raw_videos_folder = os.path.join(videos_folder, "raw")
 os.makedirs(raw_videos_folder, exist_ok=True)
 # Finished clips (animation + narration) go here, scenes already in this folder are not made again
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")
 os.makedirs(clips_folder, exist_ok=True)
 # The x and y pixel (in the scene image) each scene zooms toward, made by image_coords_extractor.py
-focal_coords = json.load(open(os.path.join(CONTENT_ROOT, "inputs", doc_name, "focal_coords" + file_suffix + ".json")))
+focal_coords = json.load(open(os.path.join(CONTENT_ROOT, "inputs", doc_name, orientation_folder, "focal_coords" + file_suffix + ".json")))
 
 
 def get_direction_prompt(narrative_path, scene_number):
@@ -330,7 +330,7 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption,
 
 
 # Go through every scene image in number order (so scene_2 comes before scene_10)
-image_paths = keep_files_for_orientation(glob.glob(images_folder + "/scene_*.png"))
+image_paths = glob.glob(images_folder + "/scene_*.png")
 image_paths.sort(key=lambda path: int(re.findall(r"\d+", os.path.basename(path))[0]))
 
 for image_path in image_paths:
@@ -357,7 +357,7 @@ for image_path in image_paths:
     photo_files = glob.glob(f"{real_photos_folder}/scene_{scene_number}{file_suffix}.*")
     photo_path = photo_files[0] if photo_files else None
     # The caption for this scene's real photo, from inputs/<doc_name>/real_images_suggestions.md
-    caption = get_caption(os.path.join(CONTENT_ROOT, "inputs", doc_name, "real_images_suggestions" + file_suffix + ".md"), scene_number)
+    caption = get_caption(os.path.join(CONTENT_ROOT, "inputs", doc_name, orientation_folder, "real_images_suggestions" + file_suffix + ".md"), scene_number)
 
     # The Krea call is commented out for now because the raw videos are already made. Turn it back on to make missing raw videos.
     # Scenes with a photo ask Krea for 7 seconds, scenes without one ask for 12 seconds.

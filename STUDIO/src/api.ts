@@ -30,7 +30,7 @@ export function addFileSuffix(fileName: string, orientation: Orientation): strin
   return fileName;
 }
 
-// Link to a file inside documentary-content, e.g. getFileUrl("images", "elec", "scene_1.png")
+// Link to a file inside documentary-content, e.g. getFileUrl("images", "elec", "horizontal", "scene_1.png")
 export function getFileUrl(...pathParts: string[]): string {
   return "/files/" + pathParts.map((pathPart) => encodeURIComponent(pathPart)).join("/");
 }

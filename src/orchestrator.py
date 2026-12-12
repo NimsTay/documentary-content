@@ -1,9 +1,9 @@
 # Runs the whole documentary pipeline: asks for a topic and doc name, uses Claude Code skills to write the
 # narrative, real image suggestions and thumbnail prompt, then runs every script step for that doc name.
-# Order: storyboard -> 4 skills in parallel -> images -> narration audio -> Three.js animations (HTML) -> image coords -> Three.js clips (Blender steps are commented out)
+# Order: storyboard -> 4 skills in parallel -> images -> narration audio -> image coords -> Three.js clips (Blender steps are commented out)
 #        -> Krea videos -> parallax videos -> final video -> YouTube description
 # It also asks if the video is horizontal (16:9, about 10 minutes) or vertical (9:16 for phones, about 3 minutes).
-# Vertical uses the same folders, but every input and output file name ends with "-mobile" (narrative-mobile.md, scene_1-mobile.png)
+# Every docName folder has a horizontal/ and a vertical/ subfolder, and vertical file names end with "-mobile" (vertical/narrative-mobile.md)
 # TO RUN (from the documentary-content folder): python src/orchestrator.py
 import glob
 import json
@@ -27,14 +27,14 @@ file_suffix = "-mobile" if is_vertical else ""
 # Added to every script call below
 orientation_arguments = ["--orientation", orientation]
 
-# Each project has its own folder in inputs/ with its own narrative.md
-doc_folder = "inputs/" + doc_name
+# Each project has its own folder in inputs/, with the horizontal or vertical subfolder holding its narrative.md
+doc_folder = "inputs/" + doc_name + "/" + orientation
 narrative_path = doc_folder + "/narrative" + file_suffix + ".md"
 
 # Only a new doc needs a topic, an existing doc folder already has its story
 # The vertical version has its own story, so it needs a topic until narrative-mobile.md exists
 video_topic = ""
-story_exists = os.path.exists(narrative_path) if is_vertical else os.path.exists(doc_folder)
+story_exists = os.path.exists(narrative_path) if is_vertical else os.path.isdir(doc_folder) and len(os.listdir(doc_folder)) > 0
 if story_exists:
     print("Found " + doc_folder + ", skipping the video topic question")
 else:
@@ -52,7 +52,7 @@ os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = os.environ["CLAUDE_SHORT_LIVED_TOKEN"]
 claude_allowed_tools = "Read Write Edit Bash WebSearch WebFetch"
 
 # Tells Claude it runs without a user, so the skills don't stop to ask questions
-no_questions_note = " You are running non-interactively with no user to answer questions. Do not ask anything. The doc name is " + doc_name + ". Overwrite any existing output files without asking. We are inside the documentary-content folder, so the doc folder is " + doc_folder + "/."
+no_questions_note = " You are running non-interactively with no user to answer questions. Do not ask anything. The doc name is " + doc_name + ". Overwrite any existing output files without asking. We are inside the documentary-content folder, so the doc folder is " + doc_folder + "/. Every docName folder (inputs, images, audio, videos, renders, assets) has a horizontal and a vertical subfolder, always use the " + orientation + " one."
 
 # The skills always use the normal file names, so for a vertical video tell them to use the -mobile ones
 if is_vertical:
@@ -143,13 +143,9 @@ try:
     print_step_header("image_generator.py")
     subprocess.run([sys.executable, "src/image_generator.py", doc_name, narrative_path] + orientation_arguments, check=True)
 
-    # Step 3a: make the narration audio for every scene (the Three.js animations are made as long as their narration)
+    # Step 3a: make the narration audio for every scene (the Three.js animations are later made as long as their narration)
     print_step_header("narration_voice_generator.py")
     subprocess.run([sys.executable, "src/narration_voice_generator.py", doc_name, narrative_path] + orientation_arguments, check=True)
-
-    # Step 3b: make a Three.js animation (HTML file) for every scene with a Threejs-prompt, before you pick which animator each scene uses
-    print_step_header("threejs_html_maker.py")
-    subprocess.run([sys.executable, "src/threejs_html_maker.py", doc_name] + orientation_arguments, check=True)
 
     # Step 4: click the focal point on every scene image (a window opens), it is used by the zoom in the Krea and parallax animators
     focal_coords_path = doc_folder + "/focal_coords" + file_suffix + ".json"
@@ -183,7 +179,7 @@ try:
     # The Blender steps are commented out for now, the Three.js renderer below replaces them
     # # Step 5: write a Blender script and render a still for every render scene, one scene at a time
     # # Count the stills before and after, so we know if this run made new ones
-    # renders_folder = "renders/" + doc_name
+    # renders_folder = "renders/" + doc_name + "/" + orientation
     # stills_before_count = len(glob.glob(renders_folder + "/scene_*.jpg"))
     # print_step_header("blender_scenes_maker.py")
     # subprocess.run([sys.executable, "src/blender_scenes_maker.py", doc_name] + orientation_arguments, check=True)
@@ -199,7 +195,7 @@ try:
     # print_step_header("blender_scene_renderer.py")
     # subprocess.run([sys.executable, "src/blender_scene_renderer.py", doc_name] + orientation_arguments, check=True)
 
-    # Step 5: record the animations of the scenes picked as threejs in animation_scenes_type.json and make their narrated clips
+    # Step 5: make and record the animations of the scenes picked as threejs in animation_scenes_type.json and make their narrated clips
     print_step_header("threejs_scene_renderer.py")
     subprocess.run([sys.executable, "src/threejs_scene_renderer.py", doc_name] + orientation_arguments, check=True)
 
@@ -223,7 +219,7 @@ try:
         print_step_header("/youtube-description-maker")
         description_prompt = "/youtube-description-maker Read the narrative from " + narrative_path + "."
         if is_vertical:
-            description_prompt += " Add --orientation vertical when you run description_attribution_generator.py. Get the chapter times from videos/" + doc_name + "/final_video-mobile.srt and subtract 2.5 seconds instead of 4, because the title cards are shorter."
+            description_prompt += " Add --orientation vertical when you run description_attribution_generator.py. Get the chapter times from videos/" + doc_name + "/vertical/final_video-mobile.srt and subtract 2.5 seconds instead of 4, because the title cards are shorter."
         # Claude's printed reply goes to the terminal, so the output shows here
         subprocess.run(build_claude_command(description_prompt), stdin=subprocess.DEVNULL, check=True)
         print("/youtube-description-maker finished")
@@ -235,7 +231,7 @@ finally:
     # On macOS pkill skips its own parents, so this orchestrator survives and exits normally
     subprocess.run(["pkill", "-9", "-i", "python"])
 
-print("Done! Final video is in videos/" + doc_name + "/final_video" + file_suffix + ".mp4")
+print("Done! Final video is in videos/" + doc_name + "/" + orientation + "/final_video" + file_suffix + ".mp4")
 
 
 

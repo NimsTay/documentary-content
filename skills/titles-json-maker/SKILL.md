@@ -1,14 +1,16 @@
 ---
 name: titles-json-maker
-description: Asks for a doc name, reads documentary-content/inputs/<docName>/narrative.txt and writes titles.json next to it with the video title, section titles, opener stamp, section stamps and closer stamp. Use when the user asks for titles, stamps, transitions or a titles.json for a documentary.
+description: Asks for a doc name, reads documentary-content/inputs/<docName>/horizontal/narrative.txt and writes titles.json next to it with the video title, section titles, opener stamp, section stamps and closer stamp. Use when the user asks for titles, stamps, transitions or a titles.json for a documentary.
 ---
 
 # Titles JSON Maker
 
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
+
 ## Steps
 
 1. Ask the user for the doc name, unless they already gave it.
-2. Read `documentary-content/inputs/<docName>/narrative.txt` (or `inputs/<docName>/narrative.txt` if already inside documentary-content). If it does not exist, tell the user and list the folders in `inputs/`.
+2. Read `documentary-content/inputs/<docName>/horizontal/narrative.txt` (or `inputs/<docName>/horizontal/narrative.txt` if already inside documentary-content). If it does not exist, tell the user and list the folders in `inputs/`.
 3. The narrative is made of scenes in this format:
 
 ```

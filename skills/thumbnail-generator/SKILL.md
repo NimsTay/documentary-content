@@ -1,15 +1,17 @@
 ---
 name: youtube-thumbnail-prompt
-description: Asks for a doc name, reads documentary-content/inputs/<docName>/narrative.txt and writes thumbnail-prompt.txt next to it with one image-generation prompt for a high-click-through YouTube thumbnail, including 6 or fewer words of on-image text. Use when the user asks for a thumbnail, thumbnail prompt, or thumbnail idea for their video.
+description: Asks for a doc name, reads documentary-content/inputs/<docName>/horizontal/narrative.txt and writes thumbnail-prompt.txt next to it with one image-generation prompt for a high-click-through YouTube thumbnail, including 6 or fewer words of on-image text. Use when the user asks for a thumbnail, thumbnail prompt, or thumbnail idea for their video.
 ---
 
 # YouTube Thumbnail Prompt
+
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
 
 Turn the user's `narrative.txt` into a single image-generation prompt for a YouTube thumbnail that grabs attention and follows current viral trends.
 
 ## Steps
 
-1. Ask the user for the doc name, unless they already gave it. Read `documentary-content/inputs/<docName>/narrative.txt` (or `inputs/<docName>/narrative.txt` if already inside documentary-content). If it does not exist, tell the user and list the folders in `inputs/`.
+1. Ask the user for the doc name, unless they already gave it. Read `documentary-content/inputs/<docName>/horizontal/narrative.txt` (or `inputs/<docName>/horizontal/narrative.txt` if already inside documentary-content). If it does not exist, tell the user and list the folders in `inputs/`.
 2. Find the story's core:
    - The main subject (person, event, object, place)
    - The most dramatic, surprising, or emotional moment
@@ -22,7 +24,7 @@ Turn the user's `narrative.txt` into a single image-generation prompt for a YouT
    Pick 2-3 trends that fit this video's topic. Do not force a trend that clashes with the subject.
 4. Pick the thumbnail text (see rules below).
 5. Write the prompt (see template below).
-6. Write the result, in the format at the bottom, to `documentary-content/inputs/<docName>/thumbnail-prompt.txt` (the same folder as narrative.txt). Do not print anything in chat. Only save the file, and do not show the picked text, the image prompt or the file path in the reply.
+6. Write the result, in the format at the bottom, to `documentary-content/inputs/<docName>/horizontal/thumbnail-prompt.txt` (the same folder as narrative.txt). Do not print anything in chat. Only save the file, and do not show the picked text, the image prompt or the file path in the reply.
 
 ## Thumbnail text rules
 

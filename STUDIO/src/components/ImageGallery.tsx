@@ -1,20 +1,21 @@
 // Grid of every scene image made so far, inside a box that starts closed. Click an image to open it in the lightbox
 import { useState } from "react";
 import { getFileUrl } from "../api";
-import type { Scene, LightboxItem } from "../types";
+import type { Orientation, Scene, LightboxItem } from "../types";
 import Lightbox from "./Lightbox";
 
 type ImageGalleryProps = {
   docName: string;
+  orientation: Orientation;
   scenes: Scene[];
 };
 
-export default function ImageGallery({ docName, scenes }: ImageGalleryProps) {
+export default function ImageGallery({ docName, orientation, scenes }: ImageGalleryProps) {
   // Index of the image open in the lightbox, or null when it is closed
   const [openIndex, setOpenIndex] = useState<number | null>(null);
 
   const scenesWithImages = scenes.filter((scene) => scene.imageFile);
-  const lightboxItems: LightboxItem[] = scenesWithImages.map((scene) => ({ url: getFileUrl("images", docName, scene.imageFile!), label: "Scene " + scene.sceneNumber }));
+  const lightboxItems: LightboxItem[] = scenesWithImages.map((scene) => ({ url: getFileUrl("images", docName, orientation, scene.imageFile!), label: "Scene " + scene.sceneNumber }));
 
   return (
     <details>

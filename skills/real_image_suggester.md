@@ -5,6 +5,8 @@ description: Takes a documentary narrative made of numbered scenes (Script, Visu
 
 # Commons Image Suggester
 
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
+
 ## Input
 
 A narrative made of scenes in this format (repeated, e.g. "Scene #31"):
@@ -55,4 +57,4 @@ Rules for the table:
 - Add a one-line note under the table only if the scene has no good real photo (e.g. purely abstract visual).
 
 
-save output md into inputs/<docName>/real_images_suggestions.md (docName is the project folder name in inputs/)
+save output md into inputs/<docName>/horizontal/real_images_suggestions.md (docName is the project folder name in inputs/)

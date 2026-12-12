@@ -1,15 +1,17 @@
 ---
 name: youtube-description-maker
-description: Asks for a doc name, reads documentary-content/inputs/<docName>/narrative.txt and writes description.txt next to it with a YouTube description written for search, clicks and engagement, ending with the Wikimedia image attributions made from real_images_suggestions.md. Use when the user asks for a YouTube description, video description or description.txt for a documentary.
+description: Asks for a doc name, reads documentary-content/inputs/<docName>/horizontal/narrative.txt and writes description.txt next to it with a YouTube description written for search, clicks and engagement, ending with the Wikimedia image attributions made from real_images_suggestions.md. Use when the user asks for a YouTube description, video description or description.txt for a documentary.
 ---
 
 # YouTube Description Maker
 
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
+
 ## Steps
 
 1. Ask the user for the doc name, unless they already gave it. Wait for the answer.
-2. Work from the `documentary-content` folder. Read `inputs/<docName>/narrative.txt`. If it does not exist, tell the user and list the folders in `inputs/`.
-3. If `inputs/<docName>/titles.json` exists, read it and use its `video_title` and `scene_titles`.
+2. Work from the `documentary-content` folder. Read `inputs/<docName>/horizontal/narrative.txt`. If it does not exist, tell the user and list the folders in `inputs/`.
+3. If `inputs/<docName>/horizontal/titles.json` exists, read it and use its `video_title` and `scene_titles`.
 4. Read every Script in the narrative and write the description in the format below.
 5. Make the attribution part by running this from the `documentary-content` folder:
 
@@ -18,7 +20,7 @@ python ~/.claude/skills/youtube-description-maker/description_attribution_genera
 ```
 
    It prints the `Image Attribution:` section. Paste its output, unchanged, at the end of the description. If `real_images_suggestions.md` does not exist, or the output lists no images, leave the section out and tell the user.
-6. Write the whole description to `inputs/<docName>/description.txt`. If it already exists, ask before replacing it.
+6. Write the whole description to `inputs/<docName>/horizontal/description.txt`. If it already exists, ask before replacing it.
 7. Show the user the description and point out anything they should check, like facts or images the script could not read.
 
 ## Output format
@@ -76,7 +78,7 @@ Image Attribution:
 - **Keywords naturally.** Use the main topic name and 3-5 related search phrases people actually type (e.g. "Taylor Swift Eras Tour", "Reputation era", "how Taylor Swift came back"). Work them into normal sentences, never as a keyword list.
 - **Summary teases, doesn't spoil.** Lay out the stakes and the turning points, and end on an open question so people watch to the end.
 - **Engagement question.** Ask one specific, opinion-based question tied to the story (e.g. "Was the 13 year wait worth it?") so people comment. Then ask for video suggestions.
-- **Chapters.** One line per `scene_titles` section (or per natural section if there is no titles.json). The first must be `0:00`. YouTube needs at least 3 chapters, each 10+ seconds long. Get the other times from the subtitle file `videos/<docName>/final_video.srt` (inside `documentary-content`):
+- **Chapters.** One line per `scene_titles` section (or per natural section if there is no titles.json). The first must be `0:00`. YouTube needs at least 3 chapters, each 10+ seconds long. Get the other times from the subtitle file `videos/<docName>/horizontal/final_video.srt` (inside `documentary-content`):
   - For each section, take the first few words of the Script of its first scene and find the subtitle entry that starts with them. Its start time is when that line is spoken.
   - Subtract 4 seconds, because each section opens with a 3.5 second title card before the narration (`SECTION_CARD_SECONDS` in `src/final_video_generator.py`). Write the result as `m:ss`.
   - If `final_video.srt` does not exist, write `?:??` for every chapter except the first and tell the user to fill them in.

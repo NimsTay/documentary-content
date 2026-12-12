@@ -136,14 +136,14 @@ export default function RealPhotosPicker({ docName, orientation, scenes }: RealP
       </div>
 
       <div className="real-photo-top">
-        {currentScene && currentScene.imageFile && <img className="real-photo-scene-image" src={getFileUrl("images", docName, currentScene.imageFile)} />}
+        {currentScene && currentScene.imageFile && <img className="real-photo-scene-image" src={getFileUrl("images", docName, orientation, currentScene.imageFile)} />}
         <div>
           <p className="script-text">{currentScene ? currentScene.scriptText : ""}</p>
           {/* The photo already saved for this scene, if there is one */}
           {currentScene && currentScene.realPhotoFile && (
             <div>
               <p>Saved real photo:</p>
-              <img className="saved-real-photo" src={getFileUrl("images", docName, "real_photos", currentScene.realPhotoFile)} />
+              <img className="saved-real-photo" src={getFileUrl("images", docName, orientation, "real_photos", currentScene.realPhotoFile)} />
             </div>
           )}
         </div>

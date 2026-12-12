@@ -35,14 +35,13 @@ Every script in `src/` takes `--orientation horizontal` (used when left out) or 
 3. Skill outputs rendered as markdown
 4. Scene images (`image_generator.py`) with a lightbox
 5. Narration audio (`narration_voice_generator.py`) with a scene by scene player
-6. Three.js animations (`threejs_html_maker.py`): `/threejs-animation-maker` for every scene with a Threejs-prompt, as long as its narration -> `threejs_animations/<doc>/scene_N.html`
-7. Animation type per scene, picked while looking at the scene image and its Three.js animation -> `inputs/<doc>/animation_scenes_type.json` (must be saved before the next steps unlock)
-8. Focal points -> `inputs/<doc>/focal_coords.json` (same format as `image_coords_extractor.py`)
-9. Three.js clips (`threejs_scene_renderer.py`): records the scenes picked as threejs and adds photo, fade and narration
-10. Parallax clips (`animate_parallax.py`)
-11. Krea clips (`animate_krea.py`)
-12. Final video (`final_video_generator.py`) -> `videos/<doc>/final_video.mp4`, unlocks when every scene has a clip
-13. YouTube description (`/youtube-description-maker`) -> `inputs/<doc>/description.txt`, unlocks after the final video
+6. Animation type per scene, picked while looking at the scene image -> `inputs/<doc>/animation_scenes_type.json` (must be saved before the next steps unlock)
+7. Focal points -> `inputs/<doc>/focal_coords.json` (same format as `image_coords_extractor.py`)
+7. Three.js clips (`threejs_scene_renderer.py`): makes an animation with `/threejs-animation-maker` only for the scenes picked as threejs (`threejs_html_maker.py`), records it and adds photo, fade and narration
+9. Parallax clips (`animate_parallax.py`)
+10. Krea clips (`animate_krea.py`)
+11. Final video (`final_video_generator.py`) -> `videos/<doc>/final_video.mp4`, unlocks when every scene has a clip
+12. YouTube description (`/youtube-description-maker`) -> `inputs/<doc>/description.txt`, unlocks after the final video
 
 Clips are shown from `videos/<doc>/animated_narrated_clips/`, filtered by the animator picked for each scene.
 

@@ -1,0 +1,1130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>College Field 1875</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/* =====================================================================
+   PLAN
+   Shot 1 (0-6 s):  high start on the bell tower, descend toward the field.
+   Shot 2 (6-14 s): glide down and in to the ball, low and close.
+   Time of day: the afternoon sun warms from 0xffe0b0 to 0xffc070.
+   Hero effect: depth of field racks from the tower to the ball at 8 s.
+   Payoff: the ball sharp in the middle of the four players at 14 s.
+   ===================================================================== */
+
+// ---------- constants ----------
+const DURATION = 14.0;
+const KEY_TIME = 6.0;
+const EXPOSURE = 1.9;       // sun is physically dim, so we expose up
+const COLOR_GAIN = 1.0 / EXPOSURE * 0.95; // keeps sky and fog from burning out
+const SWAY_METERS = 0.06;
+const SWAY_HZ = 0.25;
+
+// ---------- seeded random so the scene is always the same ----------
+function makeRandomGenerator(seed) {
+  return function () {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const random = makeRandomGenerator(1875);
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = EXPOSURE;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(new THREE.Color(0xd6c9aa).multiplyScalar(COLOR_GAIN), 0.01);
+
+// 35 mm lens on a full-frame sensor is about 38 degrees vertical in this framing
+const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 1000);
+
+// ---------- canvas texture helper ----------
+function makeCanvasTexture(width, height, drawFunction, repeatX, repeatY) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  drawFunction(canvas.getContext('2d'), width, height);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(repeatX, repeatY);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+// copy a texture with a new repeat (shares the same canvas)
+function cloneTextureWithRepeat(baseTexture, repeatX, repeatY) {
+  const copy = baseTexture.clone();
+  copy.repeat.set(repeatX, repeatY);
+  copy.needsUpdate = true;
+  return copy;
+}
+
+// ---------- textures ----------
+const LEAF_COLORS = ['#b0501e', '#c8782a', '#8e3a1a', '#d09a38', '#a0602a'];
+
+// grass base 0x7a7a3a with blades, soft patches and fallen leaf decals
+function drawFieldGrass(ctx, width, height) {
+  ctx.fillStyle = '#7a7a3a';
+  ctx.fillRect(0, 0, width, height);
+  for (let i = 0; i < 260; i++) {
+    const x = random() * width;
+    const y = random() * height;
+    const radius = 40 + random() * 160;
+    const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+    const tone = random() < 0.5 ? '255,255,200' : '40,40,10';
+    gradient.addColorStop(0, 'rgba(' + tone + ',0.10)');
+    gradient.addColorStop(1, 'rgba(' + tone + ',0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  }
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 60000; i++) {
+    const x = random() * width;
+    const y = random() * height;
+    const light = 80 + random() * 90;
+    ctx.strokeStyle = 'rgba(' + (light | 0) + ',' + (light | 0) + ',' + ((light * 0.45) | 0) + ',0.55)';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (random() - 0.5) * 4, y - 3 - random() * 6);
+    ctx.stroke();
+  }
+  // fallen leaf decals, each about 8 to 14 cm across
+  for (let i = 0; i < 900; i++) {
+    ctx.fillStyle = LEAF_COLORS[(random() * LEAF_COLORS.length) | 0];
+    ctx.globalAlpha = 0.8;
+    ctx.beginPath();
+    ctx.ellipse(random() * width, random() * height, 3 + random() * 3, 2 + random() * 2, random() * 6.28, 0, 6.28);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+const fieldGrassTexture = makeCanvasTexture(3072, 2048, drawFieldGrass, 1, 1);
+
+// simple tiling grass for the land around the field
+function drawTileGrass(ctx, width, height) {
+  ctx.fillStyle = '#6c6c34';
+  ctx.fillRect(0, 0, width, height);
+  for (let i = 0; i < 6000; i++) {
+    const light = 70 + random() * 70;
+    ctx.fillStyle = 'rgba(' + (light | 0) + ',' + (light | 0) + ',' + ((light * 0.45) | 0) + ',0.5)';
+    ctx.fillRect(random() * width, random() * height, 2, 2);
+  }
+}
+const outerGrassTexture = makeCanvasTexture(512, 512, drawTileGrass, 150, 150);
+
+// brick 0x9c4a38 with light mortar, one tile is 1 m by 1 m
+function drawBrick(ctx, width, height) {
+  ctx.fillStyle = '#b9ae98';
+  ctx.fillRect(0, 0, width, height);
+  const rows = 12;
+  const rowHeight = height / rows;
+  const brickWidth = width / 4;
+  for (let row = 0; row < rows; row++) {
+    const offset = row % 2 === 0 ? 0 : brickWidth / 2;
+    for (let column = -1; column < 5; column++) {
+      const red = 156 + (random() - 0.5) * 40;
+      const green = 74 + (random() - 0.5) * 24;
+      const blue = 56 + (random() - 0.5) * 20;
+      ctx.fillStyle = 'rgb(' + (red | 0) + ',' + (green | 0) + ',' + (blue | 0) + ')';
+      ctx.fillRect(column * brickWidth + offset + 2, row * rowHeight + 2, brickWidth - 4, rowHeight - 4);
+    }
+  }
+}
+const brickBaseTexture = makeCanvasTexture(256, 256, drawBrick, 1, 1);
+
+// wood 0x7a5a3a with grain lines and knots
+function drawWoodGrain(ctx, width, height) {
+  ctx.fillStyle = '#7a5a3a';
+  ctx.fillRect(0, 0, width, height);
+  for (let i = 0; i < 140; i++) {
+    const y = random() * height;
+    ctx.strokeStyle = random() < 0.5 ? 'rgba(50,30,15,0.28)' : 'rgba(180,140,95,0.2)';
+    ctx.lineWidth = 1 + random() * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.quadraticCurveTo(width * 0.5, y + (random() - 0.5) * 14, width, y + (random() - 0.5) * 6);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = 'rgba(40,24,12,0.45)';
+    ctx.beginPath();
+    ctx.ellipse(random() * width, random() * height, 9, 4, 0, 0, 6.28);
+    ctx.fill();
+  }
+}
+const woodTexture = makeCanvasTexture(512, 512, drawWoodGrain, 1, 1);
+
+// ---------- shared materials ----------
+const grassMaterial = new THREE.MeshStandardMaterial({ map: fieldGrassTexture, roughness: 0.95 });
+const outerGrassMaterial = new THREE.MeshStandardMaterial({ map: outerGrassTexture, roughness: 1.0 });
+const woodMaterial = new THREE.MeshStandardMaterial({ map: woodTexture, roughness: 0.8 });
+const trimMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d2c0, roughness: 0.7 });
+const slateMaterial = new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.8, side: THREE.DoubleSide });
+const stoneMaterial = new THREE.MeshStandardMaterial({ color: 0x8a8780, roughness: 0.95 });
+const glassMaterial = new THREE.MeshStandardMaterial({ color: 0x2c3540, roughness: 0.15, metalness: 0.3 });
+const darkOpeningMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1612, roughness: 1.0 });
+const copperMaterial = new THREE.MeshStandardMaterial({ color: 0x5f8f7a, roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide });
+const doorMaterial = new THREE.MeshStandardMaterial({ color: 0x2c3a30, roughness: 0.7 });
+
+const jerseyMaterial = new THREE.MeshStandardMaterial({ color: 0x8a2a2a, roughness: 1.0, side: THREE.DoubleSide });
+const breechesMaterial = new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 1.0, side: THREE.DoubleSide });
+const stockingMaterial = new THREE.MeshStandardMaterial({ color: 0xcfc6ae, roughness: 1.0, side: THREE.DoubleSide });
+const coatMaterial = new THREE.MeshStandardMaterial({ color: 0x2a2622, roughness: 1.0, side: THREE.DoubleSide });
+const trouserMaterial = new THREE.MeshStandardMaterial({ color: 0x2e2c2a, roughness: 1.0, side: THREE.DoubleSide });
+const hatMaterial = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.9, side: THREE.DoubleSide });
+const bootBrownMaterial = new THREE.MeshStandardMaterial({ color: 0x3a2418, roughness: 0.55 });
+const bootBlackMaterial = new THREE.MeshStandardMaterial({ color: 0x15110e, roughness: 0.5 });
+const soleMaterial = new THREE.MeshStandardMaterial({ color: 0x15100c, roughness: 0.9 });
+const laceMaterial = new THREE.MeshStandardMaterial({ color: 0xd9cfae, roughness: 0.9 });
+const strapMaterial = new THREE.MeshStandardMaterial({ color: 0x1e1510, roughness: 0.7 });
+const brownHairMaterial = new THREE.MeshStandardMaterial({ color: 0x3a2414, roughness: 0.9 });
+const blackHairMaterial = new THREE.MeshStandardMaterial({ color: 0x151210, roughness: 0.9 });
+const beardMaterial = new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 1.0, side: THREE.DoubleSide });
+const lipMaterial = new THREE.MeshStandardMaterial({ color: 0x9a5a50, roughness: 0.6 });
+const eyeMaterial = new THREE.MeshStandardMaterial({ color: 0x1a120e, roughness: 0.4 });
+
+// ---------- lights ----------
+const sunLight = new THREE.DirectionalLight(0xffcf8a, 2.2);
+sunLight.position.set(15, 10, 20);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.left = -22;
+sunLight.shadow.camera.right = 22;
+sunLight.shadow.camera.top = 22;
+sunLight.shadow.camera.bottom = -22;
+sunLight.shadow.camera.near = 1;
+sunLight.shadow.camera.far = 80;
+sunLight.shadow.radius = 4;
+sunLight.shadow.bias = -0.0005;
+sunLight.shadow.normalBias = 0.02;
+scene.add(sunLight);
+scene.add(sunLight.target);
+
+const hemisphereLight = new THREE.HemisphereLight(0x8a8a95, 0x4d3b28, 0.45);
+scene.add(hemisphereLight);
+
+const sunColorStart = new THREE.Color(0xffe0b0);
+const sunColorEnd = new THREE.Color(0xffc070);
+
+// ---------- sky dome: gradient from 0xf0d9b0 at the horizon to 0xaab6c4 overhead ----------
+const skyMaterial = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  fog: false,
+  uniforms: {
+    topColor: { value: new THREE.Color(0xaab6c4).multiplyScalar(COLOR_GAIN) },
+    horizonColor: { value: new THREE.Color(0xf0d9b0).multiplyScalar(COLOR_GAIN) }
+  },
+  vertexShader: `
+    varying vec3 vDirection;
+    void main() {
+      vDirection = normalize(position);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform vec3 topColor;
+    uniform vec3 horizonColor;
+    varying vec3 vDirection;
+    void main() {
+      float height = clamp(vDirection.y, 0.0, 1.0);
+      vec3 color = mix(horizonColor, topColor, pow(height, 0.45));
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), skyMaterial);
+skyDome.renderOrder = -1;
+skyDome.userData.noShadow = true;
+scene.add(skyDome);
+
+// ---------- ground ----------
+const fieldGround = new THREE.Mesh(new THREE.PlaneGeometry(60, 40), grassMaterial);
+fieldGround.rotation.x = -Math.PI / 2;
+scene.add(fieldGround);
+
+const outerGround = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200), outerGrassMaterial);
+outerGround.rotation.x = -Math.PI / 2;
+outerGround.position.y = -0.02;
+scene.add(outerGround);
+
+// ---------- small mesh helpers ----------
+const unitSphereGeometry = new THREE.SphereGeometry(1, 20, 14);
+
+function addMesh(parent, geometry, material, x, y, z) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
+function addEllipsoid(parent, material, radiusX, radiusY, radiusZ, x, y, z) {
+  const mesh = addMesh(parent, unitSphereGeometry, material, x, y, z);
+  mesh.scale.set(radiusX, radiusY, radiusZ);
+  return mesh;
+}
+
+function addBox(parent, material, width, height, depth, x, y, z) {
+  return addMesh(parent, new THREE.BoxGeometry(width, height, depth), material, x, y, z);
+}
+
+// plank with beveled edges, size in meters, centered on its origin
+function makePlankGeometry(sizeX, sizeY, sizeZ) {
+  const bevel = 0.006;
+  const shape = new THREE.Shape();
+  shape.moveTo(bevel, bevel);
+  shape.lineTo(sizeX - bevel, bevel);
+  shape.lineTo(sizeX - bevel, sizeY - bevel);
+  shape.lineTo(bevel, sizeY - bevel);
+  shape.closePath();
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: sizeZ - 2 * bevel, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 1 });
+  geometry.translate(-sizeX / 2, -sizeY / 2, bevel - sizeZ / 2);
+  return geometry;
+}
+
+function addPlank(parent, sizeX, sizeY, sizeZ, x, y, z) {
+  return addMesh(parent, makePlankGeometry(sizeX, sizeY, sizeZ), woodMaterial, x, y, z);
+}
+
+// round rail made from a tube along the given points
+function addTubeRail(parent, points, radius) {
+  const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.1);
+  return addMesh(parent, new THREE.TubeGeometry(curve, 48, radius, 10, false), woodMaterial, 0, 0, 0);
+}
+
+// =====================================================================
+// WOODEN VIEWING STAND  (6 wide, 2.5 high, 1.5 deep, at x=-9 z=7)
+// front faces -z toward the field, steps rise toward +z
+// =====================================================================
+const BENCH_TOP_Y = 2.5 + 0.45 + 0.02;
+function buildStand() {
+  const stand = new THREE.Group();
+  stand.position.set(-9, 0, 7);
+
+  const tierTopHeights = [0.83, 1.67, 2.5];
+  const tierCenterZ = [-0.5, 0, 0.5];
+  for (let tier = 0; tier < 3; tier++) {
+    const top = tierTopHeights[tier];
+    const centerZ = tierCenterZ[tier];
+    // two tread planks per step with a small gap
+    addPlank(stand, 6, 0.04, 0.24, 0, top - 0.02, centerZ - 0.125);
+    addPlank(stand, 6, 0.04, 0.24, 0, top - 0.02, centerZ + 0.125);
+    // riser plank on the front of the step
+    addPlank(stand, 6, top - 0.04, 0.04, 0, (top - 0.04) / 2, centerZ - 0.23);
+  }
+
+  // horizontal boards closing the back
+  for (let board = 0; board < 8; board++) {
+    addPlank(stand, 6, 0.2, 0.04, 0, 0.2 + 0.3 * board, 0.77);
+  }
+  // back posts
+  const postXs = [-2.95, -1.5, 0, 1.5, 2.95];
+  for (const postX of postXs) {
+    addPlank(stand, 0.1, 2.5, 0.1, postX, 1.25, 0.82);
+  }
+
+  // stepped side panels
+  const sideShape = new THREE.Shape();
+  sideShape.moveTo(0.75, 0);
+  sideShape.lineTo(-0.75, 0);
+  sideShape.lineTo(-0.75, 2.5);
+  sideShape.lineTo(-0.25, 2.5);
+  sideShape.lineTo(-0.25, 1.67);
+  sideShape.lineTo(0.25, 1.67);
+  sideShape.lineTo(0.25, 0.83);
+  sideShape.lineTo(0.75, 0.83);
+  sideShape.closePath();
+  const sideGeometry = new THREE.ExtrudeGeometry(sideShape, { depth: 0.04, bevelEnabled: false });
+  const rightSide = addMesh(stand, sideGeometry, woodMaterial, 3.0, 0, 0);
+  rightSide.rotation.y = Math.PI / 2;
+  const leftSide = addMesh(stand, sideGeometry, woodMaterial, -3.04, 0, 0);
+  leftSide.rotation.y = Math.PI / 2;
+
+  // bench on the top step
+  addPlank(stand, 5.6, 0.04, 0.3, 0, 2.5 + 0.45, 0.6);
+  addPlank(stand, 0.06, 0.43, 0.2, -2.7, 2.5 + 0.225, 0.6);
+  addPlank(stand, 0.06, 0.43, 0.2, 2.7, 2.5 + 0.225, 0.6);
+  addPlank(stand, 0.06, 0.43, 0.2, 0, 2.5 + 0.225, 0.6);
+
+  // rounded back rails built from TubeGeometry
+  const railPoints = [
+    new THREE.Vector3(-2.95, 2.5, 0.88),
+    new THREE.Vector3(-2.95, 3.3, 0.88),
+    new THREE.Vector3(-2.88, 3.38, 0.88),
+    new THREE.Vector3(2.88, 3.38, 0.88),
+    new THREE.Vector3(2.95, 3.3, 0.88),
+    new THREE.Vector3(2.95, 2.5, 0.88)
+  ];
+  addTubeRail(stand, railPoints, 0.035);
+  const midRailPoints = [new THREE.Vector3(-2.95, 2.95, 0.88), new THREE.Vector3(0, 2.95, 0.88), new THREE.Vector3(2.95, 2.95, 0.88)];
+  addTubeRail(stand, midRailPoints, 0.025);
+  const middlePostPoints = [new THREE.Vector3(0, 2.5, 0.88), new THREE.Vector3(0, 3.0, 0.88), new THREE.Vector3(0, 3.38, 0.88)];
+  addTubeRail(stand, middlePostPoints, 0.03);
+
+  scene.add(stand);
+}
+buildStand();
+
+// =====================================================================
+// BRICK GEORGIAN HALL  (24 x 12 x 10 at z=-35) with LatheGeometry bell tower
+// =====================================================================
+function makeLatheMesh(parent, profilePairs, material, segments) {
+  const profilePoints = profilePairs.map(function (pair) { return new THREE.Vector2(pair[0], pair[1]); });
+  const mesh = new THREE.Mesh(new THREE.LatheGeometry(profilePoints, segments), material);
+  parent.add(mesh);
+  return mesh;
+}
+
+function addHallWindow(hall, x, y) {
+  const z = 5.0;
+  addBox(hall, glassMaterial, 1.3, 2.5, 0.05, x, y, z + 0.02);
+  // frame
+  addBox(hall, trimMaterial, 0.12, 2.7, 0.1, x - 0.7, y, z + 0.05);
+  addBox(hall, trimMaterial, 0.12, 2.7, 0.1, x + 0.7, y, z + 0.05);
+  addBox(hall, trimMaterial, 1.5, 0.12, 0.1, x, y + 1.3, z + 0.05);
+  addBox(hall, trimMaterial, 1.5, 0.12, 0.1, x, y - 1.3, z + 0.05);
+  // muntins: one vertical and three horizontal bars
+  addBox(hall, trimMaterial, 0.05, 2.5, 0.06, x, y, z + 0.06);
+  for (let bar = -1; bar <= 1; bar++) {
+    addBox(hall, trimMaterial, 1.3, 0.05, 0.06, x, y + bar * 0.62, z + 0.06);
+  }
+  // lintel and sill
+  addBox(hall, trimMaterial, 1.8, 0.22, 0.22, x, y + 1.5, z + 0.08);
+  addBox(hall, trimMaterial, 1.7, 0.12, 0.25, x, y - 1.4, z + 0.1);
+}
+
+function buildHall() {
+  const hall = new THREE.Group();
+  hall.position.set(0, 0, -35);
+
+  // brick walls: material per face so the brick scale is right everywhere
+  const frontBrickMaterial = new THREE.MeshStandardMaterial({ map: cloneTextureWithRepeat(brickBaseTexture, 24, 12), roughness: 0.9 });
+  const sideBrickMaterial = new THREE.MeshStandardMaterial({ map: cloneTextureWithRepeat(brickBaseTexture, 10, 12), roughness: 0.9 });
+  const flatBrickMaterial = new THREE.MeshStandardMaterial({ map: brickBaseTexture, roughness: 0.9 });
+  const wallMaterials = [sideBrickMaterial, sideBrickMaterial, flatBrickMaterial, flatBrickMaterial, frontBrickMaterial, frontBrickMaterial];
+  addMesh(hall, new THREE.BoxGeometry(24, 12, 10), wallMaterials, 0, 6, 0);
+
+  // stone plinth, white belt course and cornice
+  addBox(hall, stoneMaterial, 24.4, 0.8, 10.4, 0, 0.4, 0);
+  addBox(hall, trimMaterial, 24.2, 0.25, 10.2, 0, 6.0, 0);
+  addBox(hall, trimMaterial, 24.8, 0.5, 10.8, 0, 12.25, 0);
+
+  // hip roof: a four sided cone, rotated into the geometry and then stretched
+  const roofGeometry = new THREE.ConeGeometry(1, 2, 4);
+  roofGeometry.rotateY(Math.PI / 4);
+  const roof = addMesh(hall, roofGeometry, slateMaterial, 0, 13.5, 0);
+  roof.scale.set(25 / Math.SQRT2, 1, 11 / Math.SQRT2);
+
+  // chimneys
+  for (const chimneyX of [-8, 8]) {
+    addBox(hall, new THREE.MeshStandardMaterial({ map: brickBaseTexture, roughness: 0.9 }), 1.2, 2.6, 1.2, chimneyX, 13.5, 0);
+    addBox(hall, trimMaterial, 1.5, 0.15, 1.5, chimneyX, 14.85, 0);
+  }
+
+  // 8 windows: two floors of four, with the door in the middle
+  const windowXs = [-9, -4.5, 4.5, 9];
+  for (const windowX of windowXs) {
+    addHallWindow(hall, windowX, 3.4);
+    addHallWindow(hall, windowX, 8.6);
+  }
+
+  // door with white surround, pilasters and pediment
+  addBox(hall, trimMaterial, 2.6, 3.9, 0.15, 0, 2.15, 5.05);
+  addBox(hall, doorMaterial, 1.7, 3.3, 0.2, 0, 1.75, 5.1);
+  addBox(hall, trimMaterial, 0.3, 4.0, 0.3, -1.5, 2.4, 5.15);
+  addBox(hall, trimMaterial, 0.3, 4.0, 0.3, 1.5, 2.4, 5.15);
+  addBox(hall, trimMaterial, 3.6, 0.3, 0.5, 0, 4.55, 5.2);
+  const pedimentShape = new THREE.Shape();
+  pedimentShape.moveTo(-1.8, 0);
+  pedimentShape.lineTo(1.8, 0);
+  pedimentShape.lineTo(0, 0.8);
+  pedimentShape.closePath();
+  addMesh(hall, new THREE.ExtrudeGeometry(pedimentShape, { depth: 0.4, bevelEnabled: false }), trimMaterial, 0, 4.7, 5.0);
+  for (let step = 0; step < 3; step++) {
+    addBox(hall, stoneMaterial, 3.4 - step * 0.2, 0.18, 0.5, 0, 0.8 - step * 0.2 - 0.09 + 0.18, 5.45 - step * 0.0 + step * 0.05);
+  }
+
+  // bell tower: all LatheGeometry. brick drum, white belfry, copper dome
+  makeLatheMesh(hall, [[1.5, 13.4], [1.5, 15.6]], new THREE.MeshStandardMaterial({ map: cloneTextureWithRepeat(brickBaseTexture, 9, 2.2), roughness: 0.9 }), 24);
+  makeLatheMesh(hall, [[1.75, 15.6], [1.75, 15.75]], trimMaterial, 24);
+  makeLatheMesh(hall, [[1.3, 15.75], [1.3, 17.45]], trimMaterial, 24);
+  makeLatheMesh(hall, [[1.6, 17.45], [1.6, 17.6]], trimMaterial, 24);
+  const domeProfile = [];
+  for (let step = 0; step <= 10; step++) {
+    const angle = (step / 10) * (Math.PI / 2);
+    domeProfile.push([1.45 * Math.cos(angle) + 0.001, 17.6 + 1.6 * Math.sin(angle)]);
+  }
+  domeProfile.push([0.05, 19.4]);
+  domeProfile.push([0.02, 19.7]);
+  makeLatheMesh(hall, domeProfile, copperMaterial, 24);
+
+  // dark arched openings on four sides of the belfry
+  for (let side = 0; side < 4; side++) {
+    const angle = side * Math.PI / 2;
+    const opening = addMesh(hall, new THREE.PlaneGeometry(0.8, 1.1), darkOpeningMaterial, Math.sin(angle) * 1.31, 16.6, Math.cos(angle) * 1.31);
+    opening.rotation.y = angle;
+    const arch = addMesh(hall, new THREE.CircleGeometry(0.4, 12, 0, Math.PI), darkOpeningMaterial, Math.sin(angle) * 1.31, 17.15, Math.cos(angle) * 1.31);
+    arch.rotation.y = angle;
+  }
+
+  scene.add(hall);
+}
+buildHall();
+
+// =====================================================================
+// BARE MAPLES: TubeGeometry branching, InstancedMesh russet leaves, gentle sway
+// =====================================================================
+const swayTimeUniform = { value: 0 };
+function addSwayToMaterial(material) {
+  material.onBeforeCompile = function (shader) {
+    shader.uniforms.uSwayTime = swayTimeUniform;
+    shader.vertexShader = 'uniform float uSwayTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      float swayOriginY = position.y;
+      float swayOriginX = position.x;
+      #ifdef USE_INSTANCING
+        swayOriginY = instanceMatrix[3].y;
+        swayOriginX = instanceMatrix[3].x;
+      #endif
+      float swayAmount = ${SWAY_METERS.toFixed(3)} * smoothstep(1.0, 10.0, swayOriginY);
+      float swayAngle = 6.2831853 * ${SWAY_HZ.toFixed(2)} * uSwayTime + swayOriginX * 0.35;
+      transformed.x += swayAmount * sin(swayAngle);
+      transformed.z += swayAmount * 0.5 * sin(swayAngle + 1.3);
+    `);
+  };
+}
+
+const treeTubeGeometries = [];
+const treeLeafPositions = [];
+
+function growBranch(startPoint, startDirection, length, radius, depth, treeRandom) {
+  const segmentCount = 3;
+  let currentPoint = startPoint.clone();
+  const currentDirection = startDirection.clone();
+  const pathPoints = [currentPoint.clone()];
+  for (let segment = 0; segment < segmentCount; segment++) {
+    currentDirection.add(new THREE.Vector3(treeRandom() - 0.5, (treeRandom() - 0.5) * 0.3 + 0.1, treeRandom() - 0.5).multiplyScalar(0.5)).normalize();
+    currentPoint = currentPoint.clone().addScaledVector(currentDirection, length / segmentCount);
+    pathPoints.push(currentPoint.clone());
+  }
+  // one thinning tube per segment
+  for (let segment = 0; segment < segmentCount; segment++) {
+    const segmentCurve = new THREE.LineCurve3(pathPoints[segment], pathPoints[segment + 1]);
+    treeTubeGeometries.push(new THREE.TubeGeometry(segmentCurve, 1, radius * (1 - segment * 0.18), 6, false));
+  }
+  if (depth > 0) {
+    const childCount = depth === 3 ? 5 : 3;
+    for (let child = 0; child < childCount; child++) {
+      const startIndex = depth === 3 ? 2 + Math.floor(treeRandom() * 2) : 1 + Math.floor(treeRandom() * 3);
+      const childDirection = new THREE.Vector3(treeRandom() * 2 - 1, 0.4 + treeRandom() * 0.5, treeRandom() * 2 - 1).normalize();
+      childDirection.lerp(currentDirection, 0.3).normalize();
+      growBranch(pathPoints[startIndex], childDirection, length * 0.68, radius * 0.6, depth - 1, treeRandom);
+    }
+  } else if (treeRandom() < 0.5) {
+    // a few leaves still hang on the thin tips
+    for (let leaf = 0; leaf < 6; leaf++) {
+      const along = pathPoints[1 + Math.floor(treeRandom() * 3)];
+      treeLeafPositions.push(new THREE.Vector3(along.x + (treeRandom() - 0.5) * 0.4, along.y + (treeRandom() - 0.5) * 0.3, along.z + (treeRandom() - 0.5) * 0.4));
+    }
+  }
+}
+
+const treeSpecs = [
+  { x: -15, z: -20, trunkLength: 4.4, seed: 11 },
+  { x: 12, z: -20, trunkLength: 5.0, seed: 23 },
+  { x: 18, z: -20, trunkLength: 4.6, seed: 37 }
+];
+for (const spec of treeSpecs) {
+  growBranch(new THREE.Vector3(spec.x, 0, spec.z), new THREE.Vector3(0, 1, 0), spec.trunkLength, 0.3, 3, makeRandomGenerator(spec.seed));
+}
+const barkMaterial = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 1.0 });
+addSwayToMaterial(barkMaterial);
+scene.add(new THREE.Mesh(mergeGeometries(treeTubeGeometries), barkMaterial));
+
+// russet leaves in one InstancedMesh
+const treeLeafMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide });
+addSwayToMaterial(treeLeafMaterial);
+const treeLeafMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.09, 5), treeLeafMaterial, treeLeafPositions.length);
+const leafDummy = new THREE.Object3D();
+const leafColor = new THREE.Color();
+const russetPalette = [0x9a4a1e, 0xb5622a, 0x8a3a18, 0xc78232];
+for (let i = 0; i < treeLeafPositions.length; i++) {
+  leafDummy.position.copy(treeLeafPositions[i]);
+  leafDummy.rotation.set(random() * 6.28, random() * 6.28, random() * 6.28);
+  leafDummy.scale.setScalar(0.7 + random() * 0.7);
+  leafDummy.updateMatrix();
+  treeLeafMesh.setMatrixAt(i, leafDummy.matrix);
+  leafColor.setHex(russetPalette[Math.floor(random() * russetPalette.length)]);
+  treeLeafMesh.setColorAt(i, leafColor);
+}
+scene.add(treeLeafMesh);
+
+// =====================================================================
+// LEATHER BALL: 0.28 m long, 0.17 m wide, lemon shape, 4 seam tubes of 0.008 m
+// =====================================================================
+function buildBall() {
+  const ball = new THREE.Group();
+  const halfLength = 0.14;
+  const maxRadius = 0.085;
+  // lemon profile: pointy ends, fullest in the middle
+  function lemonRadiusAt(u) {
+    return maxRadius * Math.pow(1 - u * u, 0.7);
+  }
+  const profilePoints = [];
+  for (let step = 0; step <= 24; step++) {
+    const u = -1 + (step / 24) * 2;
+    profilePoints.push(new THREE.Vector2(Math.max(lemonRadiusAt(u), 0.001), u * halfLength));
+  }
+  const ballMaterial = new THREE.MeshStandardMaterial({ color: 0x7a4a28, roughness: 0.7, side: THREE.DoubleSide });
+  ball.add(new THREE.Mesh(new THREE.LatheGeometry(profilePoints, 32), ballMaterial));
+
+  // four seams run from tip to tip
+  const seamMaterial = new THREE.MeshStandardMaterial({ color: 0xb09a72, roughness: 0.8 });
+  for (let seam = 0; seam < 4; seam++) {
+    const azimuth = seam * Math.PI / 2;
+    const seamPoints = [];
+    for (let step = 0; step <= 24; step++) {
+      const u = -0.98 + (step / 24) * 1.96;
+      const radius = lemonRadiusAt(u) + 0.001;
+      seamPoints.push(new THREE.Vector3(radius * Math.cos(azimuth), u * halfLength, radius * Math.sin(azimuth)));
+    }
+    const seamCurve = new THREE.CatmullRomCurve3(seamPoints);
+    ball.add(new THREE.Mesh(new THREE.TubeGeometry(seamCurve, 48, 0.008, 6, false), seamMaterial));
+  }
+
+  // lying on its side: long axis along x, resting on the grass
+  ball.rotation.z = Math.PI / 2;
+  ball.rotation.x = 0.35;
+  const holder = new THREE.Group();
+  holder.add(ball);
+  holder.position.set(0, maxRadius, 0);
+  holder.rotation.y = 0.25;
+  scene.add(holder);
+}
+buildBall();
+
+// =====================================================================
+// PEOPLE: 7.5 heads tall, built from lathe limbs, ellipsoid heads
+// =====================================================================
+
+// tapered rounded limb hanging down from its origin
+function makeLimbGeometry(topRadius, midRadius, bottomRadius, length) {
+  const profilePoints = [
+    new THREE.Vector2(0.001, -length - bottomRadius * 0.8),
+    new THREE.Vector2(bottomRadius * 0.6, -length - bottomRadius * 0.55),
+    new THREE.Vector2(bottomRadius, -length),
+    new THREE.Vector2(midRadius, -length * 0.5),
+    new THREE.Vector2(topRadius, 0),
+    new THREE.Vector2(topRadius * 0.6, topRadius * 0.55),
+    new THREE.Vector2(0.001, topRadius * 0.8)
+  ];
+  return new THREE.LatheGeometry(profilePoints, 14);
+}
+
+// arm poses (angles in radians)
+const ARM_POSES = {
+  pocket: { shoulderBack: 0.25, shoulderOutward: -0.05, elbowBend: -0.85, elbowOutward: 0, showHand: false },
+  behindBack: { shoulderBack: 0.6, shoulderOutward: -0.1, elbowBend: -0.5, elbowOutward: -0.75, showHand: false },
+  openPalm: { shoulderBack: 0.02, shoulderOutward: 0.1, elbowBend: -0.25, elbowOutward: 0, showHand: true },
+  lap: { shoulderBack: -0.4, shoulderOutward: 0.05, elbowBend: -0.9, elbowOutward: 0, showHand: false }
+};
+
+// open hand: palm, thumb and four fingers. palm faces +z, thumb points outward
+function buildOpenHand(side, scale, skinMaterial) {
+  const hand = new THREE.Group();
+  hand.scale.setScalar(scale);
+  // wrist and palm
+  addMesh(hand, new THREE.CylinderGeometry(0.026, 0.028, 0.04, 10), skinMaterial, 0, -0.02, 0);
+  addBox(hand, skinMaterial, 0.08, 0.095, 0.026, 0, -0.07, 0);
+  // four fingers, two segments each
+  const fingerXs = [-0.027, -0.009, 0.009, 0.027];
+  const fingerScales = [0.95, 1.1, 1.0, 0.8];
+  for (let finger = 0; finger < 4; finger++) {
+    const fingerRoot = new THREE.Group();
+    fingerRoot.position.set(fingerXs[finger], -0.118, 0);
+    fingerRoot.rotation.x = -0.15;
+    fingerRoot.scale.y = fingerScales[finger];
+    hand.add(fingerRoot);
+    addMesh(fingerRoot, new THREE.CapsuleGeometry(0.0095, 0.032, 4, 8), skinMaterial, 0, -0.0255, 0);
+    const fingerTip = new THREE.Group();
+    fingerTip.position.y = -0.045;
+    fingerTip.rotation.x = -0.35;
+    fingerRoot.add(fingerTip);
+    addMesh(fingerTip, new THREE.CapsuleGeometry(0.0085, 0.022, 4, 8), skinMaterial, 0, -0.0205, 0);
+  }
+  // thumb on the outer edge of the palm
+  addEllipsoid(hand, skinMaterial, 0.02, 0.03, 0.016, side * 0.035, -0.055, 0.004);
+  const thumbRoot = new THREE.Group();
+  thumbRoot.position.set(side * 0.045, -0.07, 0.004);
+  thumbRoot.rotation.set(-0.25, 0, side * 0.55);
+  hand.add(thumbRoot);
+  addMesh(thumbRoot, new THREE.CapsuleGeometry(0.0115, 0.03, 4, 8), skinMaterial, 0, -0.0205, 0);
+  const thumbTip = new THREE.Group();
+  thumbTip.position.y = -0.04;
+  thumbTip.rotation.x = -0.3;
+  thumbRoot.add(thumbTip);
+  addMesh(thumbTip, new THREE.CapsuleGeometry(0.01, 0.02, 4, 8), skinMaterial, 0, -0.02, 0);
+  return hand;
+}
+
+function buildArm(side, poseName, upperBody, sleeveMaterial, skinMaterial, scale, height, hipHeight) {
+  const pose = ARM_POSES[poseName];
+  const shoulder = new THREE.Group();
+  shoulder.position.set(side * 0.19 * scale, 0.8 * height - hipHeight, 0);
+  shoulder.rotation.set(pose.shoulderBack, 0, pose.shoulderOutward * side);
+  upperBody.add(shoulder);
+  addMesh(shoulder, new THREE.SphereGeometry(0.052 * scale, 12, 10), sleeveMaterial, 0, 0, 0);
+  addMesh(shoulder, makeLimbGeometry(0.05 * scale, 0.046 * scale, 0.04 * scale, 0.17 * height), sleeveMaterial, 0, 0, 0);
+  const elbow = new THREE.Group();
+  elbow.position.y = -0.17 * height;
+  elbow.rotation.set(pose.elbowBend, 0, pose.elbowOutward * side);
+  shoulder.add(elbow);
+  addMesh(elbow, makeLimbGeometry(0.04 * scale, 0.036 * scale, 0.03 * scale, 0.15 * height), sleeveMaterial, 0, 0, 0);
+  const wrist = new THREE.Group();
+  wrist.position.y = -0.15 * height;
+  elbow.add(wrist);
+  if (pose.showHand) {
+    wrist.add(buildOpenHand(side, scale, skinMaterial));
+  }
+}
+
+// one leg: breeches thigh, stocking shin, laced leather boot with sole
+function buildLeg(side, lowerBody, config, materials, scale, height, hipHeight) {
+  const hip = new THREE.Group();
+  hip.position.set(side * 0.09 * scale, hipHeight, 0);
+  lowerBody.add(hip);
+  addMesh(hip, makeLimbGeometry(0.088 * scale, 0.078 * scale, 0.06 * scale, 0.215 * height + 0.045 * scale), materials.thigh, 0, 0, 0);
+
+  const knee = new THREE.Group();
+  knee.position.y = -0.215 * height;
+  hip.add(knee);
+  addMesh(knee, makeLimbGeometry(0.052 * scale, 0.056 * scale, 0.036 * scale, 0.245 * height), materials.shin, 0, 0, 0);
+  if (!config.isSpectator) {
+    // knee strap below the breeches
+    const strap = addMesh(knee, new THREE.TorusGeometry(0.06 * scale, 0.007 * scale, 6, 14), strapMaterial, 0, -0.04 * scale, 0);
+    strap.rotation.x = Math.PI / 2;
+  }
+
+  const ankle = new THREE.Group();
+  ankle.position.y = -0.245 * height;
+  knee.add(ankle);
+  // boot shaft, foot, sole and heel
+  addMesh(ankle, new THREE.CylinderGeometry(0.052 * scale, 0.05 * scale, 0.15 * scale, 14), materials.boot, 0, 0.05 * scale, 0);
+  addEllipsoid(ankle, materials.boot, 0.05 * scale, 0.04 * scale, 0.12 * scale, 0, -0.035 * scale, 0.05 * scale);
+  addBox(ankle, soleMaterial, 0.095 * scale, 0.016 * scale, 0.265 * scale, 0, -0.062 * scale, 0.045 * scale);
+  addBox(ankle, soleMaterial, 0.075 * scale, 0.03 * scale, 0.07 * scale, 0, -0.055 * scale, -0.04 * scale);
+  // crossed laces up the front of the shaft
+  for (let level = 0; level < 4; level++) {
+    for (const tilt of [0.5, -0.5]) {
+      const lace = addBox(ankle, laceMaterial, 0.036 * scale, 0.004 * scale, 0.006 * scale, 0, (0.0 + level * 0.03) * scale, 0.052 * scale);
+      lace.rotation.z = tilt;
+    }
+  }
+
+  // pose
+  if (config.seated) {
+    hip.rotation.set(-1.35 + side * 0.04, 0, side * 0.06);
+    knee.rotation.x = 1.45;
+    ankle.rotation.x = -0.1;
+  } else if (side === config.freeLegSide) {
+    // relaxed leg: knee soft, foot flat, toe slightly out
+    hip.rotation.set(-0.12, side * 0.12, 0);
+    knee.rotation.x = 0.25;
+    ankle.rotation.x = -0.13;
+  } else {
+    // weight-bearing leg stays straight
+    hip.rotation.set(0, side * 0.05, side * 0.03);
+  }
+}
+
+function buildHead(config, skinMaterial, hairMaterial, scale) {
+  const head = new THREE.Group();
+  head.scale.setScalar(scale);
+  // skull, jaw, chin, cheekbones, brow
+  addEllipsoid(head, skinMaterial, 0.076, 0.092, 0.09, 0, 0.135, 0);
+  addEllipsoid(head, skinMaterial, 0.062, 0.065, 0.07, 0, 0.06, 0.012);
+  addEllipsoid(head, skinMaterial, 0.02, 0.02, 0.02, 0, 0.018, 0.058);
+  addEllipsoid(head, skinMaterial, 0.022, 0.02, 0.02, 0.045, 0.1, 0.05);
+  addEllipsoid(head, skinMaterial, 0.022, 0.02, 0.02, -0.045, 0.1, 0.05);
+  addEllipsoid(head, skinMaterial, 0.07, 0.014, 0.022, 0, 0.15, 0.072);
+  // nose
+  const nose = addMesh(head, new THREE.ConeGeometry(0.015, 0.038, 8), skinMaterial, 0, 0.097, 0.089);
+  nose.rotation.x = Math.PI / 2;
+  // lips, eyes, ears
+  addEllipsoid(head, lipMaterial, 0.018, 0.005, 0.007, 0, 0.052, 0.078);
+  addEllipsoid(head, lipMaterial, 0.02, 0.006, 0.008, 0, 0.041, 0.077);
+  addEllipsoid(head, eyeMaterial, 0.008, 0.007, 0.006, 0.03, 0.125, 0.079);
+  addEllipsoid(head, eyeMaterial, 0.008, 0.007, 0.006, -0.03, 0.125, 0.079);
+  addEllipsoid(head, skinMaterial, 0.008, 0.026, 0.018, 0.077, 0.11, -0.005);
+  addEllipsoid(head, skinMaterial, 0.008, 0.026, 0.018, -0.077, 0.11, -0.005);
+  // short hair: cap tilted back to show the forehead, plus nape and sideburns
+  const hairCap = addMesh(head, new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMaterial, 0, 0.14, -0.006);
+  hairCap.scale.set(0.081, 0.097, 0.096);
+  hairCap.rotation.x = -0.2;
+  addEllipsoid(head, hairMaterial, 0.065, 0.05, 0.045, 0, 0.085, -0.04);
+  addBox(head, hairMaterial, 0.01, 0.04, 0.02, 0.07, 0.115, 0.04);
+  addBox(head, hairMaterial, 0.01, 0.04, 0.02, -0.07, 0.115, 0.04);
+  // full beard and moustache
+  if (config.beard) {
+    const beard = addMesh(head, new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5), beardMaterial, 0, 0.075, 0.012);
+    beard.scale.set(0.068, 0.085, 0.078);
+    addEllipsoid(head, beardMaterial, 0.03, 0.008, 0.012, 0.017, 0.057, 0.083);
+    addEllipsoid(head, beardMaterial, 0.03, 0.008, 0.012, -0.017, 0.057, 0.083);
+  }
+  // bowler hat: LatheGeometry with brim and rounded crown
+  if (config.isSpectator) {
+    const hat = new THREE.Group();
+    hat.position.set(0, 0.165, -0.006);
+    hat.rotation.x = -0.08;
+    const hatProfile = [[0.07, 0.0], [0.12, 0.002], [0.122, 0.01], [0.085, 0.014], [0.082, 0.04], [0.078, 0.07], [0.065, 0.09], [0.04, 0.1], [0.001, 0.103]];
+    makeLatheMesh(hat, hatProfile, hatMaterial, 24);
+    const hatBand = addMesh(hat, new THREE.TorusGeometry(0.083, 0.004, 6, 24), strapMaterial, 0, 0.02, 0);
+    hatBand.rotation.x = Math.PI / 2;
+    head.add(hat);
+  }
+  return head;
+}
+
+const JERSEY_PROFILE = [[0.162, 0.50], [0.150, 0.60], [0.136, 0.64], [0.150, 0.72], [0.158, 0.78], [0.150, 0.815], [0.105, 0.835], [0.056, 0.848], [0.052, 0.86]];
+const COAT_PROFILE = [[0.23, 0.34], [0.21, 0.42], [0.185, 0.50], [0.16, 0.58], [0.14, 0.64], [0.153, 0.72], [0.162, 0.78], [0.152, 0.815], [0.105, 0.835], [0.056, 0.848], [0.052, 0.86]];
+const PELVIS_PROFILE = [[0.001, 0.43], [0.11, 0.435], [0.145, 0.47], [0.155, 0.52], [0.145, 0.58], [0.001, 0.58]];
+
+const peopleList = [];
+
+function buildPerson(config) {
+  const height = config.height;
+  const scale = height / 1.75;
+  const hipHeight = 0.5 * height;
+
+  const person = new THREE.Group();
+  const lowerBody = new THREE.Group();
+  const upperBody = new THREE.Group();
+  upperBody.position.y = hipHeight;
+  person.add(lowerBody);
+  person.add(upperBody);
+
+  const skinMaterial = new THREE.MeshStandardMaterial({ color: config.skinColor, roughness: 0.65, side: THREE.DoubleSide });
+  const hairMaterial = config.hair === 'black' ? blackHairMaterial : brownHairMaterial;
+  const legMaterials = {
+    thigh: config.isSpectator ? trouserMaterial : breechesMaterial,
+    shin: config.isSpectator ? trouserMaterial : stockingMaterial,
+    boot: config.isSpectator ? bootBlackMaterial : bootBrownMaterial
+  };
+  const topMaterial = config.isSpectator ? coatMaterial : jerseyMaterial;
+
+  // pelvis and legs
+  const pelvis = new THREE.Mesh(new THREE.LatheGeometry(PELVIS_PROFILE.map(function (pair) { return new THREE.Vector2(pair[0] * scale, pair[1] * height); }), 20), legMaterials.thigh);
+  pelvis.scale.set(1.05, 1, 0.66);
+  lowerBody.add(pelvis);
+  buildLeg(1, lowerBody, config, legMaterials, scale, height, hipHeight);
+  buildLeg(-1, lowerBody, config, legMaterials, scale, height, hipHeight);
+
+  // continuous torso: hips, waist, chest, sloping shoulders into the neck
+  const torsoProfile = (config.isSpectator ? COAT_PROFILE : JERSEY_PROFILE).map(function (pair) {
+    return new THREE.Vector2(pair[0] * scale, pair[1] * height - hipHeight);
+  });
+  const torso = new THREE.Mesh(new THREE.LatheGeometry(torsoProfile, 24), topMaterial);
+  torso.scale.set(1.15, 1, 0.7);
+  upperBody.add(torso);
+
+  // collar
+  const collarRadius = config.isSpectator ? 0.07 : 0.062;
+  const collarThickness = config.isSpectator ? 0.024 : 0.015;
+  const collar = addMesh(upperBody, new THREE.TorusGeometry(collarRadius * scale, collarThickness * scale, 8, 20), topMaterial, 0, 0.845 * height - hipHeight, 0);
+  collar.rotation.x = Math.PI / 2;
+
+  // lace-up front on the jerseys
+  if (!config.isSpectator) {
+    const placketY = 0.735 * height - hipHeight;
+    addBox(upperBody, strapMaterial, 0.03 * scale, 0.19 * scale, 0.006 * scale, 0, placketY, 0.108 * scale);
+    for (let level = -3; level < 3; level++) {
+      for (const tilt of [0.5, -0.5]) {
+        const lace = addBox(upperBody, laceMaterial, 0.032 * scale, 0.005 * scale, 0.004 * scale, 0, placketY + (level + 0.5) * 0.03 * scale, 0.113 * scale);
+        lace.rotation.z = tilt;
+      }
+    }
+  }
+
+  // neck and head
+  addMesh(upperBody, new THREE.CylinderGeometry(0.047 * scale, 0.054 * scale, 0.08 * height, 12), skinMaterial, 0, 0.85 * height - hipHeight, 0);
+  const head = buildHead(config, skinMaterial, hairMaterial, scale);
+  head.position.set(0, 0.867 * height - hipHeight, 0.012 * scale);
+  head.rotation.x = config.headPitch;
+  upperBody.add(head);
+
+  // arms
+  buildArm(1, config.leftArm, upperBody, topMaterial, skinMaterial, scale, height, hipHeight);
+  buildArm(-1, config.rightArm, upperBody, topMaterial, skinMaterial, scale, height, hipHeight);
+
+  // uneven stance: shoulders tilt toward the weight-bearing leg
+  if (!config.seated) {
+    upperBody.rotation.z = 0.035 * (-config.freeLegSide);
+    head.rotation.z = 0.02 * config.freeLegSide;
+  }
+
+  person.position.set(config.x, config.y, config.z);
+  person.rotation.y = config.facing;
+  scene.add(person);
+  peopleList.push({ person: person, torso: torso, upperBody: upperBody, baseX: config.x, phase: config.phase, isSeated: !!config.seated });
+}
+
+// four players facing the ball
+const playerConfigs = [
+  { x: -3, z: 1, height: 1.78, hair: 'brown', skinColor: 0xd2a584, beard: false, freeLegSide: 1, leftArm: 'pocket', rightArm: 'pocket', phase: 0.0 },
+  { x: -1.5, z: -1, height: 1.72, hair: 'black', skinColor: 0xc99a78, beard: false, freeLegSide: -1, leftArm: 'behindBack', rightArm: 'behindBack', phase: 1.7 },
+  { x: 1.5, z: 1, height: 1.80, hair: 'brown', skinColor: 0xd6ab8a, beard: false, freeLegSide: 1, leftArm: 'openPalm', rightArm: 'pocket', phase: 3.1 },
+  { x: 3, z: -1, height: 1.74, hair: 'brown', skinColor: 0xbf8f6e, beard: true, freeLegSide: -1, leftArm: 'pocket', rightArm: 'behindBack', phase: 4.4 }
+];
+for (const playerConfig of playerConfigs) {
+  playerConfig.y = 0;
+  playerConfig.headPitch = 0.15;
+  playerConfig.facing = Math.atan2(-playerConfig.x, -playerConfig.z);
+  buildPerson(playerConfig);
+}
+
+// two spectators on the bench of the top step, backs to the camera
+const spectatorConfigs = [
+  { x: -10.0, z: 7.6, height: 1.75, hair: 'brown', skinColor: 0xd0a282, phase: 0.8 },
+  { x: -8.0, z: 7.6, height: 1.70, hair: 'black', skinColor: 0xc89c7c, phase: 2.6 }
+];
+for (const spectatorConfig of spectatorConfigs) {
+  spectatorConfig.isSpectator = true;
+  spectatorConfig.seated = true;
+  spectatorConfig.beard = false;
+  spectatorConfig.leftArm = 'lap';
+  spectatorConfig.rightArm = 'lap';
+  spectatorConfig.headPitch = 0.05;
+  spectatorConfig.facing = Math.PI;
+  // hip joint sits 0.1 m above the bench seat
+  spectatorConfig.y = BENCH_TOP_Y + 0.1 - 0.5 * spectatorConfig.height;
+  buildPerson(spectatorConfig);
+}
+
+// =====================================================================
+// 25 LEAVES BLOWING ACROSS THE GRASS AT 1.5 m/s
+// =====================================================================
+const WIND_SPEED = 1.5;
+const windDirectionX = 0.95;
+const windDirectionZ = 0.31;
+const groundLeafCount = 25;
+const groundLeafMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.07, 6), treeLeafMaterial.clone(), groundLeafCount);
+groundLeafMesh.material.onBeforeCompile = function () {};
+const groundLeafData = [];
+for (let i = 0; i < groundLeafCount; i++) {
+  groundLeafData.push({ startX: -25 + random() * 50, startZ: -16 + random() * 32, phase: random() * 6.28, spin: 1 + random() * 3 });
+  leafColor.setHex(russetPalette[Math.floor(random() * russetPalette.length)]);
+  groundLeafMesh.setColorAt(i, leafColor);
+}
+scene.add(groundLeafMesh);
+
+function wrapAround(value, limit) {
+  const span = limit * 2;
+  return ((((value + limit) % span) + span) % span) - limit;
+}
+
+function updateGroundLeaves(t) {
+  for (let i = 0; i < groundLeafCount; i++) {
+    const data = groundLeafData[i];
+    const x = wrapAround(data.startX + WIND_SPEED * windDirectionX * t, 25);
+    const z = wrapAround(data.startZ + WIND_SPEED * windDirectionZ * t, 16);
+    leafDummy.position.set(x, 0.02 + 0.04 * Math.abs(Math.sin(t * 3 + data.phase)), z);
+    leafDummy.rotation.set(-Math.PI / 2 + 0.6 * Math.sin(t * 6 + data.phase), 0, t * data.spin + data.phase);
+    leafDummy.scale.set(1, 1.4, 1);
+    leafDummy.updateMatrix();
+    groundLeafMesh.setMatrixAt(i, leafDummy.matrix);
+  }
+  groundLeafMesh.instanceMatrix.needsUpdate = true;
+}
+
+// =====================================================================
+// POST PROCESSING: render, depth of field, bloom, tone map, grade
+// =====================================================================
+const composerTarget = new THREE.WebGLRenderTarget(1920, 1080, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+const bokehPass = new BokehPass(scene, camera, { focus: 45, aperture: 0.00012, maxblur: 0.005 });
+composer.addPass(bokehPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1920, 1080), 0.35, 0.4, 1.1);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 }, uFlash: { value: 0 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uFade;
+    uniform float uFlash;
+    varying vec2 vUv;
+    float randomValue(vec2 coordinate) {
+      return fract(sin(dot(coordinate, vec2(12.9898, 78.233))) * 43758.5453);
+    }
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      // gentle vignette
+      float distanceFromCenter = distance(vUv, vec2(0.5));
+      color.rgb *= 1.0 - 0.4 * smoothstep(0.3, 0.85, distanceFromCenter);
+      // fine film grain at 24 frames per second
+      float grain = randomValue(vUv * 1000.0 + floor(uTime * 24.0)) - 0.5;
+      color.rgb += grain * 0.03;
+      color.rgb = mix(color.rgb, vec3(1.0), uFlash);
+      color.rgb *= uFade;
+      gl_FragColor = color;
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- 16:9 frame in the largest centered box ----------
+function resizeToWindow() {
+  let width = window.innerWidth;
+  let height = width * 9 / 16;
+  if (height > window.innerHeight) {
+    height = window.innerHeight;
+    width = height * 16 / 9;
+  }
+  renderer.setSize(width, height);
+  composer.setSize(width, height);
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// =====================================================================
+// CAMERA: keyframes at 0 s, 6 s and 14 s, eased, with a tiny handheld sway
+// =====================================================================
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-10, 7, 9),
+  new THREE.Vector3(-7, 6, 8),
+  new THREE.Vector3(-2.5, 2.0, 4)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-3, 8, -35),
+  new THREE.Vector3(0, 1, 0),
+  new THREE.Vector3(0, 0.2, 0)
+]);
+
+// turns time into a 0..1 curve parameter that hits the 6 s keyframe exactly
+function curveParameter(t, easeAmount) {
+  const isFirstSegment = t < KEY_TIME;
+  const fraction = isFirstSegment ? t / KEY_TIME : (t - KEY_TIME) / (DURATION - KEY_TIME);
+  const smooth = fraction * fraction * (3 - 2 * fraction);
+  const eased = fraction + (smooth - fraction) * easeAmount;
+  return isFirstSegment ? 0.5 * eased : 0.5 + 0.5 * eased;
+}
+
+const towerFocusPoint = new THREE.Vector3(0, 16.5, -35);
+const ballFocusPoint = new THREE.Vector3(0, 0.1, 0);
+const cameraForward = new THREE.Vector3();
+const focusOffset = new THREE.Vector3();
+
+function distanceAlongView(point) {
+  camera.getWorldDirection(cameraForward);
+  focusOffset.copy(point).sub(camera.position);
+  return focusOffset.dot(cameraForward);
+}
+
+function updateCamera(t) {
+  const positionParameter = curveParameter(t, 0.5);
+  const lookParameter = curveParameter(t, 1.0);
+  camera.position.copy(cameraPositionCurve.getPoint(positionParameter));
+  // tiny handheld sway, no roll
+  camera.position.x += Math.sin(t * 0.9) * 0.02;
+  camera.position.y += Math.sin(t * 1.3 + 1.0) * 0.015;
+  const lookTarget = cameraLookCurve.getPoint(lookParameter);
+  lookTarget.x += Math.sin(t * 0.7) * 0.02;
+  camera.lookAt(lookTarget);
+
+  // focus on the tower, then rack to the ball at 8 s
+  const rackAmount = THREE.MathUtils.smoothstep(t, 7.4, 8.6);
+  const focusDistance = THREE.MathUtils.lerp(distanceAlongView(towerFocusPoint), distanceAlongView(ballFocusPoint), rackAmount);
+  bokehPass.uniforms['focus'].value = focusDistance;
+}
+
+// =====================================================================
+// PER FRAME UPDATES
+// =====================================================================
+function updatePeople(t) {
+  for (const entry of peopleList) {
+    // slow breathing at 0.25 Hz
+    const breath = Math.sin(t * Math.PI * 2 * 0.25 + entry.phase);
+    entry.torso.scale.set(1.15 * (1 + 0.008 * breath), 1 + 0.006 * breath, 0.7 * (1 + 0.015 * breath));
+    // weight shift of 0.02 m for the standing players
+    if (!entry.isSeated) {
+      entry.person.position.x = entry.baseX + 0.02 * Math.sin(t * Math.PI * 2 * 0.1 + entry.phase);
+    }
+  }
+}
+
+function updateSun(t) {
+  sunLight.color.copy(sunColorStart).lerp(sunColorEnd, t / DURATION);
+}
+
+const startTime = performance.now();
+
+function animate() {
+  // one master clock: everything derives from t, then loops
+  const t = ((performance.now() - startTime) / 1000) % DURATION;
+
+  updateCamera(t);
+  updateSun(t);
+  updatePeople(t);
+  updateGroundLeaves(t);
+  swayTimeUniform.value = t;
+  skyDome.position.copy(camera.position);
+
+  gradePass.uniforms.uTime.value = t;
+  gradePass.uniforms.uFade.value = THREE.MathUtils.smoothstep(t, 0, 0.8) * (1 - THREE.MathUtils.smoothstep(t, 13.3, 14.0));
+
+  composer.render();
+}
+
+// every mesh casts and receives soft shadows except the sky
+scene.traverse(function (object) {
+  if (object.isMesh && !object.userData.noShadow) {
+    object.castShadow = true;
+    object.receiveShadow = true;
+  }
+});
+
+renderer.setAnimationLoop(animate);
+</script>
+</body>
+</html>

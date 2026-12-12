@@ -1,14 +1,16 @@
 ---
 name: model_lookup_suggester
-description: Asks for a doc name, reads the Render prompt of every scene in documentary-content/inputs/<docName>/narrative.md and writes model_suggestions.md next to it with a bulleted list of 3D model search terms per scene. Use when the user asks for model search terms, model suggestions or what models to look up for the scenes of a documentary.
+description: Asks for a doc name, reads the Render prompt of every scene in documentary-content/inputs/<docName>/horizontal/narrative.md and writes model_suggestions.md next to it with a bulleted list of 3D model search terms per scene. Use when the user asks for model search terms, model suggestions or what models to look up for the scenes of a documentary.
 ---
 
 # Model Lookup Suggester
 
+**Folders:** every `<docName>` folder has a `horizontal/` and a `vertical/` subfolder. Use `vertical/` for the vertical 9:16 mobile version (file names ending in `-mobile`), otherwise `horizontal/`.
+
 ## Steps
 
 1. Ask the user for the doc name, unless they already gave it.
-2. Read `documentary-content/inputs/<docName>/narrative.md` (or `inputs/<docName>/narrative.md` if already inside documentary-content). If it does not exist, tell the user and list the folders in `inputs/`. The narrative is made of scenes in this format:
+2. Read `documentary-content/inputs/<docName>/horizontal/narrative.md` (or `inputs/<docName>/horizontal/narrative.md` if already inside documentary-content). If it does not exist, tell the user and list the folders in `inputs/`. The narrative is made of scenes in this format:
 
 ```
 ## Scene #N

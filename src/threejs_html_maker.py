@@ -1,28 +1,30 @@
-# Makes one Three.js animation (a single HTML file) for EVERY scene that has a "Threejs-prompt:" in inputs/<doc_name>/narrative.md.
-# It does not look at animation_scenes_type.json: the animations are made first, so you can compare them with the scene images when picking.
+# Makes one Three.js animation (a single HTML file) for every scene picked as "threejs" in inputs/<doc_name>/animation_scenes_type.json,
+# using the scene's "Threejs-prompt:" in inputs/<doc_name>/narrative.md.
 # Run narration_voice_generator.py first: each animation is made exactly as long as the scene's narration in audio/<doc_name>/scene_N.*
 # For each scene it starts a new headless Claude session that runs the /threejs-animation-maker skill.
 # The files are saved as threejs_animations/<doc_name>/scene_N.html.
 # Scenes whose HTML already exists are skipped. Delete an HTML file to remake it.
-# threejs_scene_renderer.py later turns the picked ones into narrated video clips.
+# threejs_scene_renderer.py runs this script and then turns the animations into narrated video clips.
 # TO RUN (from the documentary-content folder): python src/threejs_html_maker.py <doc_name>
 # Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.html, narrative-mobile.md)
 import glob
+import json
 import os
 import re
 import subprocess
 import sys
 from dotenv import load_dotenv
-from orientation_settings import file_suffix, screen_ratio
+from orientation_settings import file_suffix, screen_ratio, orientation_folder
 
 # The doc name is passed in by the orchestrator
 doc_name = sys.argv[1]
 
 # Folders are found relative to this file so the script works from any directory
 content_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-narrative_path = os.path.join(content_folder, "inputs", doc_name, "narrative" + file_suffix + ".md")
-audio_folder = os.path.join(content_folder, "audio", doc_name)
-html_folder = os.path.join(content_folder, "threejs_animations", doc_name)
+narrative_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "narrative" + file_suffix + ".md")
+animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "animation_scenes_type" + file_suffix + ".json")
+audio_folder = os.path.join(content_folder, "audio", doc_name, orientation_folder)
+html_folder = os.path.join(content_folder, "threejs_animations", doc_name, orientation_folder)
 os.makedirs(html_folder, exist_ok=True)
 
 # Full path to the Claude Code CLI, since ~/.local/bin is not on the terminal's PATH
@@ -71,6 +73,12 @@ def make_html_with_claude(threejs_prompt, audio_seconds, html_path):
 
 
 threejs_prompts = get_threejs_prompts(narrative_path)
+# Only keep the scenes picked as threejs, the list can hold numbers (7) or names ("scene_7")
+with open(animation_scenes_path) as animation_scenes_file:
+    animation_scenes = json.load(animation_scenes_file)
+picked_scene_numbers = [int(str(scene_entry).replace("scene_", "")) for scene_entry in animation_scenes["threejs"]]
+threejs_prompts = {scene_number: prompt for scene_number, prompt in threejs_prompts.items() if scene_number in picked_scene_numbers}
+
 print("Three.js animations to make: " + str(list(threejs_prompts)))
 
 for scene_position, scene_number in enumerate(threejs_prompts, start=1):
