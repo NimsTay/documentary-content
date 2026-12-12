@@ -1,10 +1,13 @@
 # Makes one Krea Seedream 5 Lite 4K image per scene in the narrative file and saves them in images/
+# TO RUN (from the documentary-content folder): python src/image_generator.py <doc_name> <narrative_path>
+# Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import os
 import re
 import sys
 import time
 import requests
 from dotenv import load_dotenv
+from orientation_settings import is_vertical, file_suffix
 
 load_dotenv()
 krea_api_key = os.environ["KREA_KEY"]
@@ -21,6 +24,9 @@ narrative_path = sys.argv[2]
 images_folder = os.path.join(project_folder, "images", doc_name)
 os.makedirs(images_folder, exist_ok=True)
 
+# 4K image size, turned on its side for vertical videos
+image_width, image_height = (2160, 3840) if is_vertical else (3840, 2160)
+
 # Split the storyboard into one block of text per scene
 storyboard_text = open(narrative_path).read()
 scene_blocks = re.split(r"(?mi)^(?:#+ )?scene #", storyboard_text)[1:]  # case insensitive, and the optional "## " header works for "## Scene #1" and "Scene #1"
@@ -36,8 +42,8 @@ def generate_krea_image(scene_block):
 
     request_body = {
         "prompt": prompt,
-        "width": 3840,
-        "height": 2160,
+        "width": image_width,
+        "height": image_height,
     }
 
     job_id = requests.post(generate_url, headers=auth_headers, json=request_body).json()["job_id"]
@@ -107,7 +113,7 @@ for scene_block in scene_blocks:
     scene_number = re.match(r"\d+", scene_block).group()
 
     # Skip scenes whose image was already made
-    image_path = os.path.join(images_folder, f"scene_{scene_number}.png")
+    image_path = os.path.join(images_folder, f"scene_{scene_number}{file_suffix}.png")
     if os.path.exists(image_path):
         print(f"skipping scene {scene_number}, image already exists")
         continue

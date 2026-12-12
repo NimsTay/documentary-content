@@ -2,15 +2,16 @@
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { getJson } from "../api";
-import type { SkillOutput } from "../types";
+import { getJson, getDocApiUrl } from "../api";
+import type { SkillOutput, Orientation } from "../types";
 
 type SkillOutputsProps = {
   docName: string;
+  orientation: Orientation;
   skillOutputs: SkillOutput[];
 };
 
-export default function SkillOutputs({ docName, skillOutputs }: SkillOutputsProps) {
+export default function SkillOutputs({ docName, orientation, skillOutputs }: SkillOutputsProps) {
   // The file whose tab is open, and its text
   const [openFileName, setOpenFileName] = useState(skillOutputs[0].outputFileName);
   const [openFileText, setOpenFileText] = useState("");
@@ -20,7 +21,7 @@ export default function SkillOutputs({ docName, skillOutputs }: SkillOutputsProp
 
   // Load the open file's text when the tab changes or the file appears
   useEffect(() => {
-    getJson<{ text: string }>("/api/docs/" + docName + "/text/" + openFileName).then((response) => setOpenFileText(response.text));
+    getJson<{ text: string }>(getDocApiUrl(orientation, docName) + "/text/" + openFileName).then((response) => setOpenFileText(response.text));
   }, [docName, openFileName, openFileExists]);
 
   // json and txt files are shown as a code block so they keep their layout

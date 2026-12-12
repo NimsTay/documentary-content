@@ -3,6 +3,7 @@
 #   full render:    python src/final_video_generator.py <doc_name>
 #   pick a theme:   add --theme desk_collage (or pop_comic, riso_poster, night_archive, zine). Themes live in themes/
 #   pick fonts:     add --title-font MyFont.ttf --caption-font MyFont.ttf (files in the fonts/ folder)
+#   mobile video: add --orientation vertical for a 9:16 video. Its input and output files all end with "-mobile" (final_video-mobile.mp4)
 # Turns videos/<doc_name>/animated_narrated_clips/scene_1.mp4, scene_2.mp4, ... into one video with a
 # screen-printed, cut-paper collage look: a title sequence that tells a tiny story, section cards,
 # transitions, sound design, music and captions. The look itself is built in src/video_effects_generator.py
@@ -33,10 +34,11 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import video_effects_generator
+from orientation_settings import is_vertical, file_suffix, video_width, video_height, screen_ratio
 from video_effects_generator import CUT_PADDING, make_cut_piece
 
 # ============ SETTINGS ============
-SHAPE = "16:9"                  # "16:9" or "9:16"
+SHAPE = screen_ratio            # "16:9", or "9:16" with --orientation vertical
 FRAMES_PER_SECOND = 30
 AUDIO_SAMPLE_RATE = 44100
 SCENE_ORDER = []                # example [1, 3, 2]. Empty means number order
@@ -56,9 +58,15 @@ MUSIC_VOLUME = 0.25
 MUSIC_VOLUME_UNDER_VOICE = 0.1
 SFX_VOLUME = 0.25
 JINGLE_VOLUME = 0.7              # the closing jingle is louder than the other sounds
+# a vertical video is only about 3 minutes long, so its title parts are shorter
+if is_vertical:
+    OPENER_SECONDS = 5.5
+    SECTION_CARD_SECONDS = 2.2
+    TRANSITION_SECONDS = 0.4
+    CLOSER_SECONDS = 5.5
 # ==================================
 
-VIDEO_WIDTH, VIDEO_HEIGHT = (1920, 1080) if SHAPE == "16:9" else (1080, 1920)
+VIDEO_WIDTH, VIDEO_HEIGHT = video_width, video_height
 SLIDE_DIRECTIONS = ["left", "up", "right", "down"]
 
 project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -73,19 +81,19 @@ parser.add_argument("--caption-font")
 arguments = parser.parse_args()
 
 doc_name = arguments.doc_name
-narrative_path = arguments.narrative_path or os.path.join(project_folder, "inputs", doc_name, "narrative.md")
+narrative_path = arguments.narrative_path or os.path.join(project_folder, "inputs", doc_name, "narrative" + file_suffix + ".md")
 videos_folder = os.path.join(project_folder, "videos", doc_name)
 # The animators save their finished scene clips here
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")
 build_folder = os.path.join(videos_folder, "build")
-preview_folder = os.path.join(build_folder, "preview")
+preview_folder = os.path.join(build_folder, "preview" + file_suffix)
 os.makedirs(preview_folder, exist_ok=True)
 
 
 # ---------- theme ----------
 # --preview picks a new random theme (run it again to reroll). The full render reuses the previewed theme.
 def choose_theme_name():
-    theme_choice_path = os.path.join(build_folder, "theme_choice.txt")
+    theme_choice_path = os.path.join(build_folder, "theme_choice" + file_suffix + ".txt")
     all_theme_names = [name[:-5] for name in os.listdir(os.path.join(project_folder, "themes")) if name.endswith(".json")]
     if arguments.theme:
         theme_name = arguments.theme
@@ -107,7 +115,7 @@ print("Theme:", theme_name)
 # ---------- palette ----------
 # --preview makes a new random palette every time. The full render reuses the previewed palette.
 def choose_palette():
-    palette_path = os.path.join(build_folder, "palette.json")
+    palette_path = os.path.join(build_folder, "palette" + file_suffix + ".json")
     if os.path.exists(palette_path) and not arguments.preview:
         return json.load(open(palette_path))
     palette = video_effects_generator.make_random_palette()
@@ -140,14 +148,35 @@ def load_font(font_kind, size):
 
 # font sizes are based on the shorter side so both shapes look right
 base_size = min(VIDEO_WIDTH, VIDEO_HEIGHT)
-big_title_font = load_font("title", int(base_size * 0.10))
-giant_number_font = load_font("title", int(base_size * 1.25))   # giant numerals bleed off the frame
-caption_font = load_font("caption", int(base_size * 0.038))
+big_title_font = load_font("title", int(base_size * (0.085 if is_vertical else 0.10)))
+giant_number_font = load_font("title", int(base_size * (0.8 if is_vertical else 1.25)))   # giant numerals bleed off the frame
+caption_font = load_font("caption", int(base_size * (0.048 if is_vertical else 0.038)))   # bigger captions on a phone
 label_font = load_font("title", int(base_size * 0.035))
 stamp_font = load_font("title", int(base_size * 0.06))
 opener_stamp_font = load_font("caption", int(base_size * 0.075))  # plain caption font, bigger, so the opener stamp reads clearly
 bubble_font = load_font("title", int(base_size * 0.12))
 PROP_SIZE = int(base_size * 0.26)
+
+# where things sit on the section cards and the closer, as fractions of the video width and height.
+# The tall frame stacks them down the middle instead of spreading them sideways
+if is_vertical:
+    CARD_TITLE_X, CARD_TITLE_MAX_WIDTH = 0.5, 0.84
+    CARD_STAMP_X = 0.5
+    CARD_PHOTO_X, CARD_PHOTO_Y, CARD_PHOTO_WIDTH = 0.68, 0.77, 0.46
+    CARD_FIRST_PROP_POSITION, CARD_SECOND_PROP_POSITION = (0.82, 0.1), (0.2, 0.86)
+    CLOSER_PANEL_WIDTH, CLOSER_PANEL_HEIGHT = 0.88, 0.5
+    CLOSER_TITLE_Y, CLOSER_TITLE_MAX_WIDTH = 0.25, 0.8
+    CLOSER_STAMP_X, CLOSER_STAMP_Y = 0.5, 0.63
+    CAPTION_MAX_WIDTH = 0.7
+else:
+    CARD_TITLE_X, CARD_TITLE_MAX_WIDTH = 0.62, 0.6
+    CARD_STAMP_X = 0.64
+    CARD_PHOTO_X, CARD_PHOTO_Y, CARD_PHOTO_WIDTH = 0.8, 0.78, 0.34
+    CARD_FIRST_PROP_POSITION, CARD_SECOND_PROP_POSITION = (0.9, 0.17), (0.46, 0.82)
+    CLOSER_PANEL_WIDTH, CLOSER_PANEL_HEIGHT = 0.7, 0.46
+    CLOSER_TITLE_Y, CLOSER_TITLE_MAX_WIDTH = 0.3, 0.62
+    CLOSER_STAMP_X, CLOSER_STAMP_Y = 0.66, 0.6
+    CAPTION_MAX_WIDTH = 0.5
 
 
 # ---------- easing ----------
@@ -230,10 +259,10 @@ def move_scene_camera(frame, progress, scene_index):
 
 
 # ---------- find the scenes ----------
-clip_names = [name for name in os.listdir(clips_folder) if re.fullmatch(r"scene_\d+\.mp4", name)]
+clip_names = [name for name in os.listdir(clips_folder) if re.fullmatch(r"scene_\d+" + file_suffix + r"\.mp4", name)]
 scene_numbers = SCENE_ORDER or sorted(int(re.findall(r"\d+", name)[0]) for name in clip_names)
 
-titles_path = os.path.join(project_folder, "inputs", doc_name, "titles.json")
+titles_path = os.path.join(project_folder, "inputs", doc_name, "titles" + file_suffix + ".json")
 titles = json.load(open(titles_path)) if os.path.exists(titles_path) else {}
 video_title = titles.get("video_title", doc_name.replace("_", " ").title())
 scene_titles = titles.get("scene_titles", {})
@@ -245,7 +274,7 @@ scene_stamps = titles.get("scene_stamps", {})
 print("Reading", len(scene_numbers), "clips...")
 scenes = []
 for scene_number in scene_numbers:
-    clip_path = os.path.join(clips_folder, f"scene_{scene_number}.mp4")
+    clip_path = os.path.join(clips_folder, f"scene_{scene_number}{file_suffix}.mp4")
     clip_seconds = get_clip_seconds(clip_path)
     first_frame = read_first_frame(clip_path)
     # the frozen last frame is taken at the end of this scene's camera move so it matches
@@ -274,7 +303,7 @@ def is_night(scene_index):
 print("Printing scene photos...")
 for scene_index, scene in enumerate(scenes):
     # the photo is the scene's still picture from images/<doc_name>/scene_N.png
-    scene_image_path = os.path.join(project_folder, "images", doc_name, f"scene_{scene['number']}.png")
+    scene_image_path = os.path.join(project_folder, "images", doc_name, f"scene_{scene['number']}{file_suffix}.png")
     half_frame = Image.open(scene_image_path).convert("RGB").resize((VIDEO_WIDTH // 2, VIDEO_HEIGHT // 2))
     printed_photo = video_effects_generator.print_picture(half_frame, palette, 10, SCREEN_ANGLES, night=is_night(scene_index))
     scene["printed_photo"] = make_cut_piece(np.full((VIDEO_HEIGHT // 2, VIDEO_WIDTH // 2), 255, np.uint8), paper_color, palette, 100 + scene_index, content=np.array(printed_photo))
@@ -530,16 +559,16 @@ def draw_section_card(part, seconds):
     # the coming scene as a printed photo, sliding in at the bottom right and drifting
     photo = scenes[part["scene_index"]]["printed_photo"]
     photo_slide = ease_with_overshoot(clamp_zero_to_one((seconds - 0.1) / 0.5))
-    photo_center = (VIDEO_WIDTH * (0.8 + 0.5 * (1 - photo_slide) - 0.02 * seconds), VIDEO_HEIGHT * 0.78)
-    paste_sprite(image, photo, photo_center, 5 - 2 * seconds, VIDEO_WIDTH * 0.34 / photo.width)
+    photo_center = (VIDEO_WIDTH * (CARD_PHOTO_X + 0.5 * (1 - photo_slide) - 0.02 * seconds), VIDEO_HEIGHT * CARD_PHOTO_Y)
+    paste_sprite(image, photo, photo_center, 5 - 2 * seconds, VIDEO_WIDTH * CARD_PHOTO_WIDTH / photo.width)
     # two props from the theme, a different pair on every card
     card_props = [prop_name for prop_name in theme["props"] if prop_name not in ("rays", "confetti")]
-    draw_prop(image, card_props[section_number % len(card_props)], (VIDEO_WIDTH * 0.9, VIDEO_HEIGHT * 0.17), (0, -VIDEO_HEIGHT * 0.6), seconds, 0.2)
-    draw_prop(image, card_props[(section_number + 1) % len(card_props)], (VIDEO_WIDTH * 0.46, VIDEO_HEIGHT * 0.82), (0, VIDEO_HEIGHT * 0.6), seconds, 0.35)
+    draw_prop(image, card_props[section_number % len(card_props)], (VIDEO_WIDTH * CARD_FIRST_PROP_POSITION[0], VIDEO_HEIGHT * CARD_FIRST_PROP_POSITION[1]), (0, -VIDEO_HEIGHT * 0.6), seconds, 0.2)
+    draw_prop(image, card_props[(section_number + 1) % len(card_props)], (VIDEO_WIDTH * CARD_SECOND_PROP_POSITION[0], VIDEO_HEIGHT * CARD_SECOND_PROP_POSITION[1]), (0, VIDEO_HEIGHT * 0.6), seconds, 0.35)
     # the title on cut strips, then the stamp slams under it (same solid label as the opener stamp so it is easy to read)
-    draw_title_strips(image, title, VIDEO_WIDTH * 0.62, VIDEO_HEIGHT * 0.22, VIDEO_WIDTH * 0.6, seconds - 0.15, paper_color if dark_ground else spot_color)
-    draw_title_word_by_word(image, title, VIDEO_WIDTH * 0.62, VIDEO_HEIGHT * 0.22, VIDEO_WIDTH * 0.6, seconds - 0.25, ink_color)
-    draw_opener_stamp(image, get_card_stamp(part), (VIDEO_WIDTH * 0.64, VIDEO_HEIGHT * 0.52), -6, seconds, 0.7)
+    draw_title_strips(image, title, VIDEO_WIDTH * CARD_TITLE_X, VIDEO_HEIGHT * 0.22, VIDEO_WIDTH * CARD_TITLE_MAX_WIDTH, seconds - 0.15, paper_color if dark_ground else spot_color)
+    draw_title_word_by_word(image, title, VIDEO_WIDTH * CARD_TITLE_X, VIDEO_HEIGHT * 0.22, VIDEO_WIDTH * CARD_TITLE_MAX_WIDTH, seconds - 0.25, ink_color)
+    draw_opener_stamp(image, get_card_stamp(part), (VIDEO_WIDTH * CARD_STAMP_X, VIDEO_HEIGHT * 0.52), -6, seconds, 0.7)
     if "confetti" in theme["props"]:
         draw_confetti(image, seconds, 0.4, section_number)
     # the camera starts close and tilted, then settles back while still drifting
@@ -571,12 +600,12 @@ def draw_closer(seconds):
     # a big paper panel lands over the middle of the pile and the title goes on it
     panel_land = ease_with_overshoot(clamp_zero_to_one((seconds - 2.0) / 0.45))
     if panel_land > 0:
-        panel = get_sprite(("closer_panel",), lambda: make_cut_piece(np.full((int(VIDEO_HEIGHT * 0.46), int(VIDEO_WIDTH * 0.7)), 255, np.uint8), paper_color, palette, 21))
+        panel = get_sprite(("closer_panel",), lambda: make_cut_piece(np.full((int(VIDEO_HEIGHT * CLOSER_PANEL_HEIGHT), int(VIDEO_WIDTH * CLOSER_PANEL_WIDTH)), 255, np.uint8), paper_color, palette, 21))
         paste_sprite(image, panel, (VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.45 + (1 - panel_land) * VIDEO_HEIGHT), -1.5)
-        draw_title_strips(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.3, VIDEO_WIDTH * 0.62, seconds - 2.3, spot_color)
-        draw_title_word_by_word(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * 0.3, VIDEO_WIDTH * 0.62, seconds - 2.4, ink_color)
+        draw_title_strips(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * CLOSER_TITLE_Y, VIDEO_WIDTH * CLOSER_TITLE_MAX_WIDTH, seconds - 2.3, spot_color)
+        draw_title_word_by_word(image, video_title, VIDEO_WIDTH / 2, VIDEO_HEIGHT * CLOSER_TITLE_Y, VIDEO_WIDTH * CLOSER_TITLE_MAX_WIDTH, seconds - 2.4, ink_color)
         # same solid label as the opener stamp so it is easy to read
-        draw_opener_stamp(image, closer_stamp, (VIDEO_WIDTH * 0.66, VIDEO_HEIGHT * 0.6), 8, seconds, 3.1)
+        draw_opener_stamp(image, closer_stamp, (VIDEO_WIDTH * CLOSER_STAMP_X, VIDEO_HEIGHT * CLOSER_STAMP_Y), 8, seconds, 3.1)
     if "confetti" in theme["props"]:
         draw_confetti(image, seconds, 2.4, 99)
     # the camera slowly pulls back and turns across the whole closer
@@ -739,7 +768,7 @@ total_seconds = total_frames / FRAMES_PER_SECOND
 
 # ---------- preview ----------
 def save_still(image, file_name):
-    finish_frame(image, 0).save(os.path.join(preview_folder, file_name))
+    finish_frame(image, 0).save(os.path.join(preview_folder, file_name.replace(".png", file_suffix + ".png")))
 
 
 if arguments.preview:
@@ -789,7 +818,7 @@ if os.path.exists(narrative_path):
 
 def get_heard_words(whisper_model, scene):
     # saved to a file so a second render does not have to transcribe again
-    words_path = os.path.join(build_folder, f"words_scene_{scene['number']}.json")
+    words_path = os.path.join(build_folder, f"words_scene_{scene['number']}{file_suffix}.json")
     if os.path.exists(words_path):
         return json.load(open(words_path))
     segments, _ = whisper_model.transcribe(scene["path"], word_timestamps=True)
@@ -859,7 +888,7 @@ for part in timeline:
             end = format_srt_time(part["start_seconds"] + caption[-1]["end"])
             text = " ".join(word["text"] for word in caption)
             srt_blocks.append(f"{len(srt_blocks) + 1}\n{start} --> {end}\n{text}\n")
-open(os.path.join(videos_folder, "final_video.srt"), "w").write("\n".join(srt_blocks))
+open(os.path.join(videos_folder, "final_video" + file_suffix + ".srt"), "w").write("\n".join(srt_blocks))
 
 
 # draw the caption for this moment: paper-coloured words on a hand-cut dark ink bar, with a shadow-ink
@@ -870,13 +899,16 @@ def draw_caption(image, scene, seconds_into_scene):
             break
     else:
         return
-    lines = split_into_lines(" ".join(word["text"] for word in caption), caption_font, VIDEO_WIDTH * 0.5)
+    lines = split_into_lines(" ".join(word["text"] for word in caption), caption_font, VIDEO_WIDTH * CAPTION_MAX_WIDTH)
     line_height = caption_font.size * 1.3
     padding = caption_font.size * 0.6
     bar_width = int(max(caption_font.getlength(line) for line in lines) + padding * 2)
     bar_height = int(len(lines) * line_height + padding * 0.9)
     # captions sit in the left corner, this far in from the edge of the video
     bar_left = int(base_size * 0.045)
+    # vertical captions sit in the middle instead
+    if is_vertical:
+        bar_left = int((VIDEO_WIDTH - bar_width) / 2)
     bar_center_x = bar_left + bar_width / 2
     # 9:16 captions sit higher, above the app buttons
     if scene["number"] in CAPTIONS_ON_TOP_SCENES:
@@ -1044,7 +1076,7 @@ end_sample = int(total_seconds * AUDIO_SAMPLE_RATE)
 music_track[end_sample - fade_samples:end_sample] *= np.linspace(1, 0, fade_samples)
 
 final_audio = np.clip(voice_track + effects_track + music_track, -1, 1)[:end_sample]
-audio_path = os.path.join(build_folder, "mixed_audio.wav")
+audio_path = os.path.join(build_folder, "mixed_audio" + file_suffix + ".wav")
 with wave.open(audio_path, "wb") as wave_file:
     wave_file.setnchannels(1)
     wave_file.setsampwidth(2)
@@ -1099,7 +1131,7 @@ def make_part_frames(part):
                 yield draw_closer(seconds)
 
 
-final_video_path = os.path.join(videos_folder, "final_video.mp4")
+final_video_path = os.path.join(videos_folder, "final_video" + file_suffix + ".mp4")
 encode_command = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{VIDEO_WIDTH}x{VIDEO_HEIGHT}", "-r", str(FRAMES_PER_SECOND), "-i", "-", "-i", audio_path, "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", final_video_path]
 encoder = subprocess.Popen(encode_command, stdin=subprocess.PIPE)
 

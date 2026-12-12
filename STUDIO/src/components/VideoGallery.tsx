@@ -24,7 +24,7 @@ export default function VideoGallery({ docName, scenes }: VideoGalleryProps) {
           <div key={scene.sceneNumber} className="thumbnail" onClick={() => setOpenIndex(sceneIndex)}>
             {/* The scene image is used as the clip's preview */}
             <img src={getFileUrl("images", docName, scene.imageFile || "")} loading="lazy" />
-            <span>▶ Scene {scene.sceneNumber}</span>
+            <span>Play scene {scene.sceneNumber}</span>
           </div>
         ))}
       </div>

@@ -5,8 +5,8 @@
 // - editing the fields of a suggestion before choosing it overwrites that suggestion with your own photo, credit and caption
 // - "Remove all suggestions" removes the scene from the md (and any saved photo)
 import { useEffect, useState } from "react";
-import { getJson, postJson, getFileUrl } from "../api";
-import type { Scene, PhotoOption, RealImageSuggestions } from "../types";
+import { getJson, postJson, getFileUrl, getDocApiUrl, addFileSuffix } from "../api";
+import type { Scene, PhotoOption, RealImageSuggestions, Orientation } from "../types";
 
 // Is the filename a real Commons file or a link (and not a "Suggestion (not found in search)" idea)?
 function isUsablePhoto(filename: string): boolean {
@@ -63,17 +63,19 @@ function PhotoOptionCard({ option, onChoose }: PhotoOptionCardProps) {
       <label>Caption</label>
       <input value={captionText} onChange={(event) => setCaptionText(event.target.value)} />
 
-      <button disabled={!isUsablePhoto(filenameText)} onClick={() => onChoose(getEditedOption())}>✔ Choose as real photo</button>
+      <button disabled={!isUsablePhoto(filenameText)} onClick={() => onChoose(getEditedOption())}>Choose as real photo</button>
     </div>
   );
 }
 
 type RealPhotosPickerProps = {
   docName: string;
+  orientation: Orientation;
   scenes: Scene[];
 };
 
-export default function RealPhotosPicker({ docName, scenes }: RealPhotosPickerProps) {
+export default function RealPhotosPicker({ docName, orientation, scenes }: RealPhotosPickerProps) {
+  const suggestionsFileName = addFileSuffix("real_images_suggestions.md", orientation);
   // { headerText, sceneSections: [{ sceneNumber, options }] } from the server
   const [suggestions, setSuggestions] = useState<RealImageSuggestions | null>(null);
   const [loadErrorMessage, setLoadErrorMessage] = useState("");
@@ -82,12 +84,12 @@ export default function RealPhotosPicker({ docName, scenes }: RealPhotosPickerPr
 
   // Load the suggestions from the md
   function loadSuggestions() {
-    getJson<RealImageSuggestions>("/api/docs/" + docName + "/real-photos")
+    getJson<RealImageSuggestions>(getDocApiUrl(orientation, docName) + "/real-photos")
       .then((loadedSuggestions) => {
         setSuggestions(loadedSuggestions);
         setLoadErrorMessage("");
       })
-      .catch((error: Error) => setLoadErrorMessage("Could not read real_images_suggestions.md: " + error.message));
+      .catch((error: Error) => setLoadErrorMessage("Could not read " + suggestionsFileName + ": " + error.message));
   }
   useEffect(loadSuggestions, [docName]);
 
@@ -95,10 +97,10 @@ export default function RealPhotosPicker({ docName, scenes }: RealPhotosPickerPr
     return <p className="error-message">{loadErrorMessage}</p>;
   }
   if (suggestions === null) {
-    return <p>Loading real_images_suggestions.md...</p>;
+    return <p>Loading {suggestionsFileName}...</p>;
   }
   if (suggestions.sceneSections.length === 0) {
-    return <p>No scenes left in real_images_suggestions.md.</p>;
+    return <p>No scenes left in {suggestionsFileName}.</p>;
   }
 
   const safeSectionIndex = Math.min(currentSectionIndex, suggestions.sceneSections.length - 1);
@@ -108,7 +110,7 @@ export default function RealPhotosPicker({ docName, scenes }: RealPhotosPickerPr
   // Choose one suggestion (with its edits) for the current scene, the other suggestions are deleted from the md
   function chooseOption(chosenOption: PhotoOption) {
     setBusyMessage("Downloading photo for scene " + currentSection.sceneNumber + "...");
-    postJson("/api/docs/" + docName + "/real-photos/keep", { sceneNumber: currentSection.sceneNumber, chosenOption: chosenOption }).then(() => {
+    postJson(getDocApiUrl(orientation, docName) + "/real-photos/keep", { sceneNumber: currentSection.sceneNumber, chosenOption: chosenOption }).then(() => {
       setBusyMessage("Saved photo for scene " + currentSection.sceneNumber);
       loadSuggestions();
       setCurrentSectionIndex(Math.min(safeSectionIndex + 1, suggestions!.sceneSections.length - 1));
@@ -117,7 +119,7 @@ export default function RealPhotosPicker({ docName, scenes }: RealPhotosPickerPr
 
   // Remove the scene from the md, it doesn't need a real photo
   function removeScene() {
-    postJson("/api/docs/" + docName + "/real-photos/delete", { sceneNumber: currentSection.sceneNumber }).then(() => {
+    postJson(getDocApiUrl(orientation, docName) + "/real-photos/delete", { sceneNumber: currentSection.sceneNumber }).then(() => {
       setBusyMessage("Scene " + currentSection.sceneNumber + " has no real photo now");
       loadSuggestions();
     });
@@ -126,10 +128,10 @@ export default function RealPhotosPicker({ docName, scenes }: RealPhotosPickerPr
   return (
     <div>
       <div className="nav-row">
-        <button disabled={safeSectionIndex === 0} onClick={() => setCurrentSectionIndex(safeSectionIndex - 1)}>◀ Prev scene</button>
+        <button className="secondary" disabled={safeSectionIndex === 0} onClick={() => setCurrentSectionIndex(safeSectionIndex - 1)}>Previous scene</button>
         <strong>Scene {currentSection.sceneNumber} ({safeSectionIndex + 1} / {suggestions.sceneSections.length})</strong>
-        <button disabled={safeSectionIndex === suggestions.sceneSections.length - 1} onClick={() => setCurrentSectionIndex(safeSectionIndex + 1)}>Next scene ▶</button>
-        <button className="danger" onClick={removeScene}>🗑 Remove all suggestions for this scene</button>
+        <button className="secondary" disabled={safeSectionIndex === suggestions.sceneSections.length - 1} onClick={() => setCurrentSectionIndex(safeSectionIndex + 1)}>Next scene</button>
+        <button className="danger" onClick={removeScene}>Remove all suggestions for this scene</button>
         <span className="save-message">{busyMessage}</span>
       </div>
 

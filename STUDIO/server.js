@@ -2,6 +2,8 @@
 // It runs the exact same claude skill commands and python scripts (with the same arguments) as src/orchestrator.py,
 // serves the generated files (images, audio, videos, md) to the browser, and saves the few json files the user fills in
 // (animation_scenes_type.json, focal_coords.json) plus the chosen real photos.
+// Every address starts with the orientation: /api/horizontal/docs/elec/... or /api/vertical/docs/elec/...
+// Vertical (9:16 mobile) videos use the same folders, but every input and output file name ends with "-mobile"
 // TO RUN (from the video-studio folder): node server.js
 import express from "express";
 import { spawn } from "child_process";
@@ -33,14 +35,15 @@ const claudeAllowedTools = "Read Write Edit Bash WebSearch WebFetch";
 const childEnvironment = { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_SHORT_LIVED_TOKEN, PYTHONUNBUFFERED: "1" };
 
 // The 4 skills the orchestrator runs in parallel after the storyboard, with the output file each one makes
+// verticalNote is added to the prompt for a vertical video (same text as in the orchestrator)
 const parallelSkills = [
-  { skillName: "/real-image-suggester", outputFileName: "real_images_suggestions.md" },
-  { skillName: "/youtube-thumbnail-prompt", outputFileName: "thumbnail-prompt.md" },
-  { skillName: "/titles-json-maker", outputFileName: "titles.json" },
-  { skillName: "/model_lookup_suggester", outputFileName: "model_suggestions.md" },
+  { skillName: "/real-image-suggester", outputFileName: "real_images_suggestions.md", verticalNote: "" },
+  { skillName: "/youtube-thumbnail-prompt", outputFileName: "thumbnail-prompt.md", verticalNote: " Make the thumbnail vertical 9:16, 1080x1920, instead of 16:9." },
+  { skillName: "/titles-json-maker", outputFileName: "titles.json", verticalNote: " Make only 3 or 4 sections, because this video is about 3 minutes long." },
+  { skillName: "/model_lookup_suggester", outputFileName: "model_suggestions.md", verticalNote: "" },
 ];
 
-// Every running or finished step, keyed by "docName/stepName", holds { status: "running" | "done" | "failed", logLines: [] }
+// Every running or finished step, keyed by "orientation/docName/stepName", holds { status: "running" | "done" | "failed", logLines: [] }
 const jobsByName = {};
 
 const app = express();
@@ -57,20 +60,43 @@ function getDocFolder(docName) {
   return "inputs/" + docName;
 }
 
+// Vertical files end with "-mobile", e.g. "titles.json" -> "titles-mobile.json". Horizontal names stay the same
+function addFileSuffix(fileName, orientation) {
+  if (orientation === "vertical") {
+    return fileName.replace(/(\.[^.]+)$/, "-mobile$1");
+  }
+  return fileName;
+}
+
+// A file in the doc folder, e.g. inputs/elec/titles.json or inputs/elec/titles-mobile.json
+function getDocFilePath(docName, orientation, fileName) {
+  return getDocFolder(docName) + "/" + addFileSuffix(fileName, orientation);
+}
+
 // inputs/<docName>/narrative.md
-function getNarrativePath(docName) {
-  return getDocFolder(docName) + "/narrative.md";
+function getNarrativePath(docName, orientation) {
+  return getDocFilePath(docName, orientation, "narrative.md");
+}
+
+// The name a step is saved under in jobsByName, e.g. "vertical/elec/images"
+function getJobName(docName, orientation, stepName) {
+  return orientation + "/" + docName + "/" + stepName;
 }
 
 // Same note the orchestrator adds to every skill prompt so the skill doesn't stop to ask questions
-function getNoQuestionsNote(docName) {
-  return " You are running non-interactively with no user to answer questions. Do not ask anything. The doc name is " + docName + ". Overwrite any existing output files without asking. We are inside the documentary-content folder, so the doc folder is " + getDocFolder(docName) + "/.";
+function getNoQuestionsNote(docName, orientation) {
+  const noQuestionsNote = " You are running non-interactively with no user to answer questions. Do not ask anything. The doc name is " + docName + ". Overwrite any existing output files without asking. We are inside the documentary-content folder, so the doc folder is " + getDocFolder(docName) + "/.";
+  // The skills always use the normal file names, so for a vertical video tell them to use the -mobile ones
+  if (orientation === "vertical") {
+    return noQuestionsNote + " This is the vertical 9:16 mobile version of the video. Every file you read or write in the doc folder has -mobile at the end of its name, for example titles-mobile.json instead of titles.json. Never create or change a file without -mobile, those belong to the horizontal version.";
+  }
+  return noQuestionsNote;
 }
 
 // Same claude command as build_claude_command in the orchestrator
-function buildClaudeArguments(docName, skillPrompt) {
+function buildClaudeArguments(docName, orientation, skillPrompt) {
   // stream-json (with --verbose) prints every message and tool call as it happens, instead of only the final answer
-  return ["-p", skillPrompt + getNoQuestionsNote(docName), "--allowedTools", claudeAllowedTools, "--output-format", "stream-json", "--verbose"];
+  return ["-p", skillPrompt + getNoQuestionsNote(docName, orientation), "--allowedTools", claudeAllowedTools, "--output-format", "stream-json", "--verbose"];
 }
 
 // Turns one line of claude's stream-json output into readable log text, or "" for events not worth showing
@@ -126,14 +152,15 @@ function readJsonFile(relativeFilePath) {
   return JSON.parse(fs.readFileSync(fullFilePath, "utf8"));
 }
 
-// Finds the file for a scene in a folder no matter its extension, e.g. audio/elec/scene_3.mp3 -> "scene_3.mp3"
-function findSceneFile(fileNames, sceneNumber) {
-  return fileNames.find((fileName) => fileName.startsWith("scene_" + sceneNumber + ".")) || null;
+// Finds the file for a scene in a folder no matter its extension, e.g. audio/elec/scene_3.mp3 -> "scene_3.mp3" (or "scene_3-mobile.mp3" for vertical)
+function findSceneFile(fileNames, sceneNumber, orientation) {
+  const fileNameStart = "scene_" + sceneNumber + (orientation === "vertical" ? "-mobile." : ".");
+  return fileNames.find((fileName) => fileName.startsWith(fileNameStart)) || null;
 }
 
-// Splits narrative.md into scenes the same way image_generator.py does, returns [{ sceneNumber, scriptText }]
-function readScenes(docName) {
-  const fullNarrativePath = getFullPath(getNarrativePath(docName));
+// Splits narrative.md into scenes the same way image_generator.py does, returns [{ sceneNumber, scriptText, hasThreejsPrompt }]
+function readScenes(docName, orientation) {
+  const fullNarrativePath = getFullPath(getNarrativePath(docName, orientation));
   if (!fs.existsSync(fullNarrativePath)) {
     return [];
   }
@@ -142,7 +169,10 @@ function readScenes(docName) {
   return sceneBlocks.map((sceneBlock) => {
     const sceneNumber = parseInt(sceneBlock.match(/\d+/)[0]);
     const scriptMatch = sceneBlock.match(/^(?:[*-] )?script: (.+)/im);
-    return { sceneNumber: sceneNumber, scriptText: scriptMatch ? scriptMatch[1] : "" };
+    // Same check as threejs_scene_info.py: a prompt that is empty, null or none doesn't count
+    const threejsPromptMatch = sceneBlock.match(/^[#*\- ]*threejs-prompt:[ \t]*(.*)/im);
+    const hasThreejsPrompt = threejsPromptMatch !== null && !["", "null", "none"].includes(threejsPromptMatch[1].trim().toLowerCase());
+    return { sceneNumber: sceneNumber, scriptText: scriptMatch ? scriptMatch[1] : "", hasThreejsPrompt: hasThreejsPrompt };
   });
 }
 
@@ -193,8 +223,8 @@ function killLeftoverFfmpeg() {
 }
 
 // Turns the scene numbers of one animator in animation_scenes_type.json into names like "scene_7" (same as the orchestrator)
-function getSceneNamesForAnimator(docName, animatorKey) {
-  const animationScenes = readJsonFile(getDocFolder(docName) + "/animation_scenes_type.json");
+function getSceneNamesForAnimator(docName, orientation, animatorKey) {
+  const animationScenes = readJsonFile(getDocFilePath(docName, orientation, "animation_scenes_type.json"));
   return animationScenes[animatorKey].map((sceneEntry) => "scene_" + String(sceneEntry).replace("scene_", ""));
 }
 
@@ -203,8 +233,8 @@ function getSceneNamesForAnimator(docName, animatorKey) {
 
 // Splits real_images_suggestions.md into its header and one section per "## Scene N"
 // Returns { headerText, sceneSections: [{ sceneNumber, options: [ ...json entries ] }] }
-function readRealImageSuggestions(docName) {
-  const suggestionsPath = getFullPath(getDocFolder(docName) + "/real_images_suggestions.md");
+function readRealImageSuggestions(docName, orientation) {
+  const suggestionsPath = getFullPath(getDocFilePath(docName, orientation, "real_images_suggestions.md"));
   if (!fs.existsSync(suggestionsPath)) {
     return null;
   }
@@ -229,7 +259,7 @@ function readRealImageSuggestions(docName) {
 
 // Writes real_images_suggestions.md back in the skill's format (header, then "## Scene N" + json block + "---" for each scene)
 // "caption" stays the last key, because the animators find it with a regex that expects nothing after it on the line
-function writeRealImageSuggestions(docName, suggestions) {
+function writeRealImageSuggestions(docName, orientation, suggestions) {
   let suggestionsText = suggestions.headerText;
   for (const sceneSection of suggestions.sceneSections) {
     const orderedOptions = sceneSection.options.map((option) => ({
@@ -243,7 +273,7 @@ function writeRealImageSuggestions(docName, suggestions) {
     const sceneJson = { ["scene " + sceneSection.sceneNumber]: orderedOptions };
     suggestionsText += "## Scene " + sceneSection.sceneNumber + "\n\n```json\n" + JSON.stringify(sceneJson, null, 2) + "\n```\n\n---\n\n";
   }
-  fs.writeFileSync(getFullPath(getDocFolder(docName) + "/real_images_suggestions.md"), suggestionsText);
+  fs.writeFileSync(getFullPath(getDocFilePath(docName, orientation, "real_images_suggestions.md")), suggestionsText);
 }
 
 // Builds a download link for a Commons file name or a pasted link
@@ -260,16 +290,16 @@ function getImageDownloadUrl(filenameOrLink) {
 }
 
 // Removes any real photo already saved for a scene, e.g. images/<doc>/real_photos/scene_3.jpg
-function removeRealPhoto(docName, sceneNumber) {
+function removeRealPhoto(docName, orientation, sceneNumber) {
   const realPhotosFolder = "images/" + docName + "/real_photos";
-  const existingPhoto = findSceneFile(listFolder(realPhotosFolder), sceneNumber);
+  const existingPhoto = findSceneFile(listFolder(realPhotosFolder), sceneNumber, orientation);
   if (existingPhoto) {
     fs.unlinkSync(getFullPath(realPhotosFolder + "/" + existingPhoto));
   }
 }
 
 // Downloads the chosen photo into images/<doc>/real_photos/scene_N.<ext>, where the animators look for it
-async function downloadRealPhoto(docName, sceneNumber, filenameOrLink) {
+async function downloadRealPhoto(docName, orientation, sceneNumber, filenameOrLink) {
   const downloadUrl = getImageDownloadUrl(filenameOrLink);
   // Same generic User-Agent image_generator.py uses for Commons
   const imageResponse = await fetch(downloadUrl, { headers: { "User-Agent": "documentary-image-script" } });
@@ -284,63 +314,68 @@ async function downloadRealPhoto(docName, sceneNumber, filenameOrLink) {
 
   const realPhotosFolder = "images/" + docName + "/real_photos";
   fs.mkdirSync(getFullPath(realPhotosFolder), { recursive: true });
-  removeRealPhoto(docName, sceneNumber);
-  fs.writeFileSync(getFullPath(realPhotosFolder + "/scene_" + sceneNumber + fileExtension), imageBytes);
+  removeRealPhoto(docName, orientation, sceneNumber);
+  const photoFileName = addFileSuffix("scene_" + sceneNumber + fileExtension, orientation);
+  fs.writeFileSync(getFullPath(realPhotosFolder + "/" + photoFileName), imageBytes);
 }
 
 
 // ---------- status ----------
 
 // Everything the web app needs to draw every module for one doc
-app.get("/api/docs/:docName/status", (request, response) => {
-  const docName = request.params.docName;
+app.get("/api/:orientation/docs/:docName/status", (request, response) => {
+  const { docName, orientation } = request.params;
   const docFolder = getDocFolder(docName);
   const docFolderFiles = listFolder(docFolder);
 
   // Jobs for this doc, keyed by step name
   const docJobs = {};
   for (const jobName of Object.keys(jobsByName)) {
-    if (jobName.startsWith(docName + "/")) {
-      docJobs[jobName.replace(docName + "/", "")] = jobsByName[jobName];
+    const jobNameStart = getJobName(docName, orientation, "");
+    if (jobName.startsWith(jobNameStart)) {
+      docJobs[jobName.replace(jobNameStart, "")] = jobsByName[jobName];
     }
   }
 
   // Which of the 4 parallel skill outputs exist
   const skillOutputs = parallelSkills.map((skill) => ({
     skillName: skill.skillName,
-    outputFileName: skill.outputFileName,
-    outputExists: docFolderFiles.includes(skill.outputFileName),
+    outputFileName: addFileSuffix(skill.outputFileName, orientation),
+    outputExists: docFolderFiles.includes(addFileSuffix(skill.outputFileName, orientation)),
   }));
 
   // Every scene with the files that exist for it
   const imageFiles = listFolder("images/" + docName);
+  const threejsFiles = listFolder("threejs_animations/" + docName);
   const audioFiles = listFolder("audio/" + docName);
   const clipFiles = listFolder("videos/" + docName + "/animated_narrated_clips");
   const realPhotoFiles = listFolder("images/" + docName + "/real_photos");
-  const scenes = readScenes(docName).map((scene) => ({
+  const scenes = readScenes(docName, orientation).map((scene) => ({
     sceneNumber: scene.sceneNumber,
     scriptText: scene.scriptText,
-    imageFile: findSceneFile(imageFiles, scene.sceneNumber),
-    audioFile: findSceneFile(audioFiles, scene.sceneNumber),
-    clipFile: findSceneFile(clipFiles, scene.sceneNumber),
-    realPhotoFile: findSceneFile(realPhotoFiles, scene.sceneNumber),
+    imageFile: findSceneFile(imageFiles, scene.sceneNumber, orientation),
+    hasThreejsPrompt: scene.hasThreejsPrompt,
+    threejsFile: findSceneFile(threejsFiles, scene.sceneNumber, orientation),
+    audioFile: findSceneFile(audioFiles, scene.sceneNumber, orientation),
+    clipFile: findSceneFile(clipFiles, scene.sceneNumber, orientation),
+    realPhotoFile: findSceneFile(realPhotoFiles, scene.sceneNumber, orientation),
   }));
 
   response.json({
     docFolderExists: fs.existsSync(getFullPath(docFolder)),
-    narrativeExists: docFolderFiles.includes("narrative.md"),
+    narrativeExists: docFolderFiles.includes(addFileSuffix("narrative.md", orientation)),
     skillOutputs: skillOutputs,
     scenes: scenes,
-    animationScenes: readJsonFile(docFolder + "/animation_scenes_type.json"),
-    focalCoords: readJsonFile(docFolder + "/focal_coords.json"),
-    finalVideoExists: fs.existsSync(getFullPath("videos/" + docName + "/final_video.mp4")),
-    descriptionExists: docFolderFiles.includes("description.txt"),
+    animationScenes: readJsonFile(getDocFilePath(docName, orientation, "animation_scenes_type.json")),
+    focalCoords: readJsonFile(getDocFilePath(docName, orientation, "focal_coords.json")),
+    finalVideoExists: fs.existsSync(getFullPath("videos/" + docName + "/" + addFileSuffix("final_video.mp4", orientation))),
+    descriptionExists: docFolderFiles.includes(addFileSuffix("description.txt", orientation)),
     jobs: docJobs,
   });
 });
 
-// Reads one text file from the doc folder (the skill outputs), e.g. /api/docs/elec/text/titles.json
-app.get("/api/docs/:docName/text/:fileName", (request, response) => {
+// Reads one text file from the doc folder (the skill outputs), e.g. /api/horizontal/docs/elec/text/titles.json
+app.get("/api/:orientation/docs/:docName/text/:fileName", (request, response) => {
   const textFilePath = getFullPath(getDocFolder(request.params.docName) + "/" + request.params.fileName);
   response.json({ text: fs.existsSync(textFilePath) ? fs.readFileSync(textFilePath, "utf8") : "" });
 });
@@ -349,109 +384,128 @@ app.get("/api/docs/:docName/text/:fileName", (request, response) => {
 // ---------- pipeline steps (same commands and arguments as the orchestrator) ----------
 
 // Step 1: write the storyboard narrative and save it to narrative.md
-app.post("/api/docs/:docName/storyboard", (request, response) => {
-  const docName = request.params.docName;
+app.post("/api/:orientation/docs/:docName/storyboard", (request, response) => {
+  const { docName, orientation } = request.params;
   const videoTopic = request.body.videoTopic || "";
+  // The vertical storyboard has its own skill
+  const storyboardSkillName = orientation === "vertical" ? "/documentary-storyboard-vertical" : "/documentary-storyboard";
   fs.mkdirSync(getFullPath(getDocFolder(docName)), { recursive: true });
 
   // Skip the storyboard if narrative.md already exists
-  if (fs.existsSync(getFullPath(getNarrativePath(docName)))) {
-    return response.json({ message: "Skipping /documentary-storyboard, " + getNarrativePath(docName) + " already exists" });
+  if (fs.existsSync(getFullPath(getNarrativePath(docName, orientation)))) {
+    return response.json({ message: "Skipping " + storyboardSkillName + ", " + getNarrativePath(docName, orientation) + " already exists" });
   }
 
-  const storyboardPrompt = "/documentary-storyboard Topic: " + videoTopic + ". Save the numbered scenes (only the scenes, in the skill's scene format) to " + getNarrativePath(docName) + ".";
-  startJob(docName + "/storyboard", claudeCliPath, buildClaudeArguments(docName, storyboardPrompt));
+  let storyboardPrompt = storyboardSkillName + " Topic: " + videoTopic + ". Save the numbered scenes (only the scenes, in the skill's scene format) to " + getNarrativePath(docName, orientation) + ".";
+  // The title cards add about 25 seconds, so the narration is a bit under 3 minutes
+  if (orientation === "vertical") {
+    storyboardPrompt += " Write about 380 words of script in total, because title cards are added later and the finished video should be about 3 minutes.";
+  }
+  startJob(getJobName(docName, orientation, "storyboard"), claudeCliPath, buildClaudeArguments(docName, orientation, storyboardPrompt));
   response.json({ message: "started" });
 });
 
 // Step 2: run the 4 skills at the same time, each only if its output doesn't exist yet
-app.post("/api/docs/:docName/skills", (request, response) => {
-  const docName = request.params.docName;
+app.post("/api/:orientation/docs/:docName/skills", (request, response) => {
+  const { docName, orientation } = request.params;
   for (const skill of parallelSkills) {
-    if (fs.existsSync(getFullPath(getDocFolder(docName) + "/" + skill.outputFileName))) {
+    if (fs.existsSync(getFullPath(getDocFilePath(docName, orientation, skill.outputFileName)))) {
       continue;
     }
-    const skillPrompt = skill.skillName + " Read the narrative from " + getNarrativePath(docName) + ".";
-    startJob(docName + "/" + skill.skillName, claudeCliPath, buildClaudeArguments(docName, skillPrompt));
+    let skillPrompt = skill.skillName + " Read the narrative from " + getNarrativePath(docName, orientation) + ".";
+    if (orientation === "vertical") {
+      skillPrompt += skill.verticalNote;
+    }
+    startJob(getJobName(docName, orientation, skill.skillName), claudeCliPath, buildClaudeArguments(docName, orientation, skillPrompt));
   }
   response.json({ message: "started" });
 });
 
 // Step 3: make the scene images
-app.post("/api/docs/:docName/images", (request, response) => {
-  const docName = request.params.docName;
-  startJob(docName + "/images", pythonPath, ["src/image_generator.py", docName, getNarrativePath(docName)]);
+app.post("/api/:orientation/docs/:docName/images", (request, response) => {
+  const { docName, orientation } = request.params;
+  startJob(getJobName(docName, orientation, "images"), pythonPath, ["src/image_generator.py", docName, getNarrativePath(docName, orientation), "--orientation", orientation]);
+  response.json({ message: "started" });
+});
+
+// Step 3a: make a Three.js animation (HTML file) for every scene with a Threejs-prompt
+app.post("/api/:orientation/docs/:docName/threejs-html", (request, response) => {
+  const { docName, orientation } = request.params;
+  startJob(getJobName(docName, orientation, "threejs-html"), pythonPath, ["src/threejs_html_maker.py", docName, "--orientation", orientation]);
   response.json({ message: "started" });
 });
 
 // Step 4: save which animator makes each scene, in the format the orchestrator and animators read
 // Body: { parallax: [2, 5], video: [1], threejs: [3] } ("render" is kept as an empty list since the Blender steps are off)
-app.post("/api/docs/:docName/animation-scenes", (request, response) => {
-  const docName = request.params.docName;
+app.post("/api/:orientation/docs/:docName/animation-scenes", (request, response) => {
+  const { docName, orientation } = request.params;
   const animationScenes = {
     parallax: request.body.parallax,
     video: request.body.video,
     render: [],
     threejs: request.body.threejs,
   };
-  fs.writeFileSync(getFullPath(getDocFolder(docName) + "/animation_scenes_type.json"), JSON.stringify(animationScenes, null, 4));
+  fs.writeFileSync(getFullPath(getDocFilePath(docName, orientation, "animation_scenes_type.json")), JSON.stringify(animationScenes, null, 4));
   response.json({ message: "saved" });
 });
 
 // Step 5: save the focal points clicked in the web app, same format image_coords_extractor.py writes: { "scene_1": { "x": 1121, "y": 1109 } }
-app.post("/api/docs/:docName/focal-coords", (request, response) => {
-  const docName = request.params.docName;
-  fs.writeFileSync(getFullPath(getDocFolder(docName) + "/focal_coords.json"), JSON.stringify(request.body, null, 4));
+app.post("/api/:orientation/docs/:docName/focal-coords", (request, response) => {
+  const { docName, orientation } = request.params;
+  fs.writeFileSync(getFullPath(getDocFilePath(docName, orientation, "focal_coords.json")), JSON.stringify(request.body, null, 4));
   response.json({ message: "saved" });
 });
 
 // Step 6: make the narration audio for every scene
-app.post("/api/docs/:docName/narration", (request, response) => {
-  const docName = request.params.docName;
-  startJob(docName + "/narration", pythonPath, ["src/narration_voice_generator.py", docName, getNarrativePath(docName)]);
+app.post("/api/:orientation/docs/:docName/narration", (request, response) => {
+  const { docName, orientation } = request.params;
+  startJob(getJobName(docName, orientation, "narration"), pythonPath, ["src/narration_voice_generator.py", docName, getNarrativePath(docName, orientation), "--orientation", orientation]);
   response.json({ message: "started" });
 });
 
-// Step 7: make the narrated Three.js clips
-app.post("/api/docs/:docName/threejs", (request, response) => {
-  const docName = request.params.docName;
-  startJob(docName + "/threejs", pythonPath, ["src/threejs_scene_renderer.py", docName], killLeftoverFfmpeg);
+// Step 7: make the narrated clips of the scenes picked as threejs
+app.post("/api/:orientation/docs/:docName/threejs", (request, response) => {
+  const { docName, orientation } = request.params;
+  startJob(getJobName(docName, orientation, "threejs"), pythonPath, ["src/threejs_scene_renderer.py", docName, "--orientation", orientation], killLeftoverFfmpeg);
   response.json({ message: "started" });
 });
 
 // Step 8: animate the parallax scenes
-app.post("/api/docs/:docName/parallax", (request, response) => {
-  const docName = request.params.docName;
-  const parallaxSceneNames = getSceneNamesForAnimator(docName, "parallax");
-  startJob(docName + "/parallax", pythonPath, ["src/animate_parallax.py", docName, getNarrativePath(docName), ...parallaxSceneNames], killLeftoverFfmpeg);
+app.post("/api/:orientation/docs/:docName/parallax", (request, response) => {
+  const { docName, orientation } = request.params;
+  const parallaxSceneNames = getSceneNamesForAnimator(docName, orientation, "parallax");
+  startJob(getJobName(docName, orientation, "parallax"), pythonPath, ["src/animate_parallax.py", docName, getNarrativePath(docName, orientation), ...parallaxSceneNames, "--orientation", orientation], killLeftoverFfmpeg);
   response.json({ message: "started" });
 });
 
 // Step 9: animate the video scenes with Krea
-app.post("/api/docs/:docName/krea", (request, response) => {
-  const docName = request.params.docName;
-  const videoSceneNames = getSceneNamesForAnimator(docName, "video");
-  startJob(docName + "/krea", pythonPath, ["src/animate_krea.py", docName, getNarrativePath(docName), ...videoSceneNames], killLeftoverFfmpeg);
+app.post("/api/:orientation/docs/:docName/krea", (request, response) => {
+  const { docName, orientation } = request.params;
+  const videoSceneNames = getSceneNamesForAnimator(docName, orientation, "video");
+  startJob(getJobName(docName, orientation, "krea"), pythonPath, ["src/animate_krea.py", docName, getNarrativePath(docName, orientation), ...videoSceneNames, "--orientation", orientation], killLeftoverFfmpeg);
   response.json({ message: "started" });
 });
 
 
 // Step 10: join every scene clip into the final video (it also adds the subtitles)
-app.post("/api/docs/:docName/final-video", (request, response) => {
-  const docName = request.params.docName;
-  startJob(docName + "/final-video", pythonPath, ["src/final_video_generator.py", docName, getNarrativePath(docName)], killLeftoverFfmpeg);
+app.post("/api/:orientation/docs/:docName/final-video", (request, response) => {
+  const { docName, orientation } = request.params;
+  startJob(getJobName(docName, orientation, "final-video"), pythonPath, ["src/final_video_generator.py", docName, getNarrativePath(docName, orientation), "--orientation", orientation], killLeftoverFfmpeg);
   response.json({ message: "started" });
 });
 
 // Last step: write the YouTube description, skipped if description.txt already exists (same as the orchestrator)
-app.post("/api/docs/:docName/description", (request, response) => {
-  const docName = request.params.docName;
-  const descriptionOutputPath = getDocFolder(docName) + "/description.txt";
+app.post("/api/:orientation/docs/:docName/description", (request, response) => {
+  const { docName, orientation } = request.params;
+  const descriptionOutputPath = getDocFilePath(docName, orientation, "description.txt");
   if (fs.existsSync(getFullPath(descriptionOutputPath))) {
     return response.json({ message: "Skipping /youtube-description-maker, " + descriptionOutputPath + " already exists" });
   }
-  const descriptionPrompt = "/youtube-description-maker Read the narrative from " + getNarrativePath(docName) + ".";
-  startJob(docName + "/description", claudeCliPath, buildClaudeArguments(docName, descriptionPrompt));
+  let descriptionPrompt = "/youtube-description-maker Read the narrative from " + getNarrativePath(docName, orientation) + ".";
+  if (orientation === "vertical") {
+    descriptionPrompt += " Add --orientation vertical when you run description_attribution_generator.py. Get the chapter times from videos/" + docName + "/final_video-mobile.srt and subtract 2.5 seconds instead of 4, because the title cards are shorter.";
+  }
+  startJob(getJobName(docName, orientation, "description"), claudeCliPath, buildClaudeArguments(docName, orientation, descriptionPrompt));
   response.json({ message: "started" });
 });
 
@@ -459,37 +513,37 @@ app.post("/api/docs/:docName/description", (request, response) => {
 // ---------- real photos ----------
 
 // The suggestions for every scene, plus which scenes already have a saved real photo
-app.get("/api/docs/:docName/real-photos", (request, response) => {
-  response.json(readRealImageSuggestions(request.params.docName));
+app.get("/api/:orientation/docs/:docName/real-photos", (request, response) => {
+  response.json(readRealImageSuggestions(request.params.docName, request.params.orientation));
 });
 
 // Keep one photo for a scene: the scene's json in the md is cut down to only that entry (so its caption and attribution are the ones used),
 // and the photo is downloaded to images/<doc>/real_photos/scene_N.<ext>
 // Body: { sceneNumber, chosenOption: { filename, "search terms", license, attribution, caption, script } }
 // For your own photo, filename is the link you pasted
-app.post("/api/docs/:docName/real-photos/keep", async (request, response) => {
-  const docName = request.params.docName;
+app.post("/api/:orientation/docs/:docName/real-photos/keep", async (request, response) => {
+  const { docName, orientation } = request.params;
   const sceneNumber = request.body.sceneNumber;
   const chosenOption = request.body.chosenOption;
 
-  await downloadRealPhoto(docName, sceneNumber, chosenOption.filename);
+  await downloadRealPhoto(docName, orientation, sceneNumber, chosenOption.filename);
 
-  const suggestions = readRealImageSuggestions(docName);
+  const suggestions = readRealImageSuggestions(docName, orientation);
   const sceneSection = suggestions.sceneSections.find((section) => section.sceneNumber === sceneNumber);
   sceneSection.options = [chosenOption];
-  writeRealImageSuggestions(docName, suggestions);
+  writeRealImageSuggestions(docName, orientation, suggestions);
   response.json({ message: "saved" });
 });
 
 // This scene doesn't need a real photo: remove its section from the md and any photo saved for it
-app.post("/api/docs/:docName/real-photos/delete", (request, response) => {
-  const docName = request.params.docName;
+app.post("/api/:orientation/docs/:docName/real-photos/delete", (request, response) => {
+  const { docName, orientation } = request.params;
   const sceneNumber = request.body.sceneNumber;
 
-  const suggestions = readRealImageSuggestions(docName);
+  const suggestions = readRealImageSuggestions(docName, orientation);
   suggestions.sceneSections = suggestions.sceneSections.filter((section) => section.sceneNumber !== sceneNumber);
-  writeRealImageSuggestions(docName, suggestions);
-  removeRealPhoto(docName, sceneNumber);
+  writeRealImageSuggestions(docName, orientation, suggestions);
+  removeRealPhoto(docName, orientation, sceneNumber);
   response.json({ message: "deleted" });
 });
 

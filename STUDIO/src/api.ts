@@ -1,4 +1,5 @@
 // Small helpers to talk to the bridge server (server.js)
+import type { Orientation } from "./types";
 
 // GET a json response from the server, ResponseType is the shape of the json
 export async function getJson<ResponseType>(url: string): Promise<ResponseType> {
@@ -14,6 +15,19 @@ export async function postJson(url: string, body?: object) {
     body: JSON.stringify(body || {}),
   });
   return response.json();
+}
+
+// Start of every server address for one doc, e.g. getDocApiUrl("vertical", "elec") -> "/api/vertical/docs/elec"
+export function getDocApiUrl(orientation: Orientation, docName: string): string {
+  return "/api/" + orientation + "/docs/" + docName;
+}
+
+// Vertical files end with "-mobile", e.g. "narrative.md" -> "narrative-mobile.md" (same as addFileSuffix in server.js)
+export function addFileSuffix(fileName: string, orientation: Orientation): string {
+  if (orientation === "vertical") {
+    return fileName.replace(/(\.[^.]+)$/, "-mobile$1");
+  }
+  return fileName;
 }
 
 // Link to a file inside documentary-content, e.g. getFileUrl("images", "elec", "scene_1.png")

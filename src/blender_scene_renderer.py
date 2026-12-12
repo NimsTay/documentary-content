@@ -8,6 +8,7 @@
 # The subtitles for the whole video are added later by final_video_generator.py, like for the Krea and parallax clips.
 # Scenes whose finished clip already exists are skipped. If only the raw render exists, the Blender render is skipped.
 # TO RUN (from the documentary-content folder): python src/blender_scene_renderer.py <doc_name>
+# Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import glob
 import json
 import math
@@ -18,14 +19,15 @@ import sys
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+from orientation_settings import is_vertical, file_suffix, video_width, video_height
 
 # The doc name is passed in by the orchestrator
 doc_name = sys.argv[1]
 
 # Folders are found relative to this file so the script works from any directory
 content_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, "animation_scenes_type.json")
-captions_path = os.path.join(content_folder, "inputs", doc_name, "real_images_suggestions.md")
+animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, "animation_scenes_type" + file_suffix + ".json")
+captions_path = os.path.join(content_folder, "inputs", doc_name, "real_images_suggestions" + file_suffix + ".md")
 audio_folder = os.path.join(content_folder, "audio", doc_name)
 real_photos_folder = os.path.join(content_folder, "images", doc_name, "real_photos")  # real photos named like scene_3.jpg are overlaid on scene 3
 # The Blender scripts made by blender_scenes_maker.py
@@ -40,15 +42,13 @@ os.makedirs(clips_folder, exist_ok=True)
 # Full path to Blender
 blender_path = "/Applications/Blender.app/Contents/MacOS/Blender"
 
-# Video settings (the Blender scripts render 1920x1080 at 24 fps)
-video_width = 1920
-video_height = 1080
+# Video settings (the Blender scripts render 1920x1080 at 24 fps, or 1080x1920 for vertical, see orientation_settings.py)
 frames_per_second = 24
 fade_to_black_seconds = 1.5      # the clip drifts to black over the last this-many seconds of the audio
 
 # Real photo overlay settings (same values as animate_krea.py and animate_parallax.py)
-photo_width_fraction = 0.42      # photo is this fraction of the video width (it is also kept under photo_height_fraction of the height)
-photo_height_fraction = 0.58     # small enough that the photo caption stays above the subtitles
+photo_width_fraction = 0.8 if is_vertical else 0.42      # photo is this fraction of the video width (it is also kept under photo_height_fraction of the height)
+photo_height_fraction = 0.27 if is_vertical else 0.58     # small enough that the photo caption stays above the subtitles
 photo_start_seconds = 0.5        # when the photo starts fading in
 photo_screen_fraction = 0.5      # how much of the scene the photo is fully shown for (0.5 = half), the fade in and dissolve are extra
 photo_fade_in_seconds = 1.5      # how long the photo takes to slowly fade in
@@ -59,7 +59,7 @@ shadow_margin_pixels = 30        # how far the soft shadow spreads around the ph
 shadow_strength = 0.5            # 0 = no shadow, 1 = fully black shadow
 background_darken = 0.3          # how much the background dims while the photo is showing
 caption_font_file = "/System/Library/Fonts/Helvetica.ttc"  # font used for the caption under the photo
-caption_font_size = 28           # caption text size in pixels
+caption_font_size = 32 if is_vertical else 28           # caption text size in pixels
 caption_padding_pixels = 14      # empty space around the caption text
 
 
@@ -204,7 +204,7 @@ render_scene_numbers = get_render_scene_numbers()
 print("Blender scenes to render: " + str(render_scene_numbers))
 
 for scene_position, scene_number in enumerate(render_scene_numbers, start=1):
-    scene_name = "scene_" + str(scene_number)
+    scene_name = "scene_" + str(scene_number) + file_suffix
     script_path = os.path.join(renders_folder, scene_name + ".py")
     raw_video_path = os.path.join(raw_renders_folder, scene_name + ".mp4")
     # The video is rendered under this name first, so a half finished video is not mistaken for a done one

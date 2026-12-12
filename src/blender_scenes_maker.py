@@ -8,6 +8,7 @@
 # Scenes that already have a script (scene_N.py) but no still keep their script and only get the still rendered.
 # Workflow: run once to make the stills, check them, delete the ones you don't like, then run again.
 # TO RUN (from the documentary-content folder): python src/blender_scenes_maker.py <doc_name>
+# Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import glob
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 from dotenv import load_dotenv
+from orientation_settings import is_vertical, file_suffix
 
 # The doc name is passed in by the orchestrator
 doc_name = sys.argv[1]
@@ -22,8 +24,8 @@ doc_name = sys.argv[1]
 # Folders are found relative to this file so the script works from any directory
 content_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 project_root_folder = os.path.dirname(content_folder)
-narrative_path = os.path.join(content_folder, "inputs", doc_name, "narrative.md")
-animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, "animation_scenes_type.json")
+narrative_path = os.path.join(content_folder, "inputs", doc_name, "narrative" + file_suffix + ".md")
+animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, "animation_scenes_type" + file_suffix + ".json")
 audio_folder = os.path.join(content_folder, "audio", doc_name)
 assets_folder = os.path.join(content_folder, "assets", doc_name)
 # Every Blender script and still made here goes in this folder, named scene_N.py and scene_N.jpg
@@ -69,8 +71,10 @@ def get_render_prompts_by_scene_number():
 
 
 def make_skill_request(scene_name, scene_seconds, render_prompt):
+    # The skill renders 1920x1080 unless it is told otherwise
+    vertical_note = " Render vertical 9:16: set resolution_x to 1080 and resolution_y to 1920, and compose the scene tall." if is_vertical else ""
     # Everything the skill would ask for is given here, so it never stops to ask a question
-    return f"/blender-script-maker docName: {doc_name}. Duration: {scene_seconds:.2f} seconds. Scene name: {scene_name}. Output folder: {renders_folder}. Assets folder: {assets_folder}. Scene prompt: {render_prompt} You are running non-interactively with no user to answer questions. Do not ask anything, do not run Blender, and overwrite {renders_folder}/{scene_name}.py if it exists."
+    return f"/blender-script-maker docName: {doc_name}. Duration: {scene_seconds:.2f} seconds. Scene name: {scene_name}. Output folder: {renders_folder}. Assets folder: {assets_folder}. Scene prompt: {render_prompt}{vertical_note} You are running non-interactively with no user to answer questions. Do not ask anything, do not run Blender, and overwrite {renders_folder}/{scene_name}.py if it exists."
 
 
 render_scene_numbers = get_render_scene_numbers()
@@ -78,7 +82,7 @@ render_prompts_by_scene_number = get_render_prompts_by_scene_number()
 print("Blender scenes to make: " + str(render_scene_numbers))
 
 for scene_position, scene_number in enumerate(render_scene_numbers, start=1):
-    scene_name = "scene_" + str(scene_number)
+    scene_name = "scene_" + str(scene_number) + file_suffix
     script_path = os.path.join(renders_folder, scene_name + ".py")
     still_path = os.path.join(renders_folder, scene_name + ".jpg")
     print("\n########## " + scene_name + " (" + str(scene_position) + " of " + str(len(render_scene_numbers)) + ") ##########", flush=True)

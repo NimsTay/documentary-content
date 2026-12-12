@@ -38,8 +38,8 @@ export default function NarrationPlayer({ docName, scenes }: NarrationPlayerProp
       {/* key makes the player load the new clip when the scene changes */}
       <audio key={currentScene.audioFile} src={getFileUrl("audio", docName, currentScene.audioFile!)} controls autoPlay={safeSceneIndex > 0} onEnded={handleAudioEnded} />
       <div className="nav-row">
-        <button disabled={safeSceneIndex === 0} onClick={() => setCurrentSceneIndex(safeSceneIndex - 1)}>◀ Prev scene</button>
-        <button disabled={safeSceneIndex === scenesWithAudio.length - 1} onClick={() => setCurrentSceneIndex(safeSceneIndex + 1)}>Next scene ▶</button>
+        <button className="secondary" disabled={safeSceneIndex === 0} onClick={() => setCurrentSceneIndex(safeSceneIndex - 1)}>Previous scene</button>
+        <button className="secondary" disabled={safeSceneIndex === scenesWithAudio.length - 1} onClick={() => setCurrentSceneIndex(safeSceneIndex + 1)}>Next scene</button>
         <label>
           <input type="checkbox" checked={playNextAutomatically} onChange={(event) => setPlayNextAutomatically(event.target.checked)} /> play next automatically
         </label>

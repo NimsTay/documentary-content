@@ -1,5 +1,6 @@
 # Downloads every Wikimedia Commons photo linked in a doc's real_images_suggestions.md
 # Usage: python3 download_real_photos.py <docName>
+# Add --orientation vertical for the mobile version: it reads real_images_suggestions-mobile.md and saves scene_N_1-mobile.jpg
 # Saves to documentary-content/images/<docName>/real_photos/scene_N_1.jpg, scene_N_2.jpg, scene_N_3.jpg
 
 import hashlib
@@ -15,7 +16,9 @@ import urllib.request
 CONTENT_FOLDER = "/Users/nimstay/Desktop/DEV/documentary_app/documentary-content"
 
 doc_name = sys.argv[1]
-suggestions_md_path = os.path.join(CONTENT_FOLDER, "inputs", doc_name, "real_images_suggestions.md")
+# Vertical (mobile) files have -mobile at the end of their names
+file_suffix = "-mobile" if "vertical" in sys.argv[2:] else ""
+suggestions_md_path = os.path.join(CONTENT_FOLDER, "inputs", doc_name, "real_images_suggestions" + file_suffix + ".md")
 real_photos_folder = os.path.join(CONTENT_FOLDER, "images", doc_name, "real_photos")
 os.makedirs(real_photos_folder, exist_ok=True)
 
@@ -76,7 +79,7 @@ for piece_index in range(1, len(scene_pieces), 2):
     # Max 3 photos per scene
     for photo_number, commons_file_name in enumerate(photo_file_names[:3], start=1):
         download_url = build_download_url(commons_file_name)
-        jpg_save_path = os.path.join(real_photos_folder, f"scene_{scene_number}_{photo_number}.jpg")
+        jpg_save_path = os.path.join(real_photos_folder, f"scene_{scene_number}_{photo_number}{file_suffix}.jpg")
         # Skip photos downloaded on an earlier run, so a rerun only gets the missing ones
         if os.path.exists(jpg_save_path):
             print(f"scene {scene_number} photo {photo_number}: already saved, skipping")
@@ -90,7 +93,7 @@ for piece_index in range(1, len(scene_pieces), 2):
         else:
             # Download with its real extension, then convert to jpg with macOS sips
             original_extension = os.path.splitext(commons_file_name)[1]
-            temp_save_path = os.path.join(real_photos_folder, f"scene_{scene_number}_{photo_number}{original_extension}")
+            temp_save_path = os.path.join(real_photos_folder, f"scene_{scene_number}_{photo_number}{file_suffix}{original_extension}")
             download_worked = download_file(download_url, temp_save_path)
             if download_worked:
                 subprocess.run(["sips", "-s", "format", "jpeg", temp_save_path, "--out", jpg_save_path], capture_output=True)

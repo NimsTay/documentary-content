@@ -1,4 +1,4 @@
-// Grid of every scene image made so far, click one to open it in the lightbox
+// Grid of every scene image made so far, inside a box that starts closed. Click an image to open it in the lightbox
 import { useState } from "react";
 import { getFileUrl } from "../api";
 import type { Scene, LightboxItem } from "../types";
@@ -17,7 +17,8 @@ export default function ImageGallery({ docName, scenes }: ImageGalleryProps) {
   const lightboxItems: LightboxItem[] = scenesWithImages.map((scene) => ({ url: getFileUrl("images", docName, scene.imageFile!), label: "Scene " + scene.sceneNumber }));
 
   return (
-    <div>
+    <details>
+      <summary>Scene images ({scenesWithImages.length})</summary>
       <div className="thumbnail-grid">
         {scenesWithImages.map((scene, sceneIndex) => (
           <div key={scene.sceneNumber} className="thumbnail" onClick={() => setOpenIndex(sceneIndex)}>
@@ -27,6 +28,6 @@ export default function ImageGallery({ docName, scenes }: ImageGalleryProps) {
         ))}
       </div>
       {openIndex !== null && <Lightbox items={lightboxItems} openIndex={openIndex} setOpenIndex={setOpenIndex} mediaType="image" />}
-    </div>
+    </details>
   );
 }

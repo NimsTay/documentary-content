@@ -8,6 +8,7 @@
 #   4. if the scene has a real photo (images/<doc_name>/real_photos/scene_N.*) it fades in over the video, stays for half the audio,
 #      and dissolves out (same look as animate_parallax.py)
 # The finished clip (with the audio) is saved as videos/<doc_name>/animated_narrated_clips/scene_N.mp4
+# Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import glob
 import json
 import os
@@ -20,6 +21,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import requests
 from dotenv import load_dotenv
+from orientation_settings import is_vertical, file_suffix, video_width, video_height, screen_ratio, keep_files_for_orientation
 load_dotenv()
 
 # Krea API settings (set KREA_KEY in your .env)
@@ -33,13 +35,13 @@ FADE_TO_BLACK_SECONDS = 1.5         # the clip drifts to black over the last thi
 FREEZE_ZOOM_PER_SECOND = 0.015      # while frozen, the picture grows by this fraction every second (0.015 = 1.5% per second)
 
 # Output video settings
-OUTPUT_WIDTH = 1920
-OUTPUT_HEIGHT = 1080
+OUTPUT_WIDTH = video_width
+OUTPUT_HEIGHT = video_height
 FRAMES_PER_SECOND = 24
 
 # Real photo overlay settings (same values as animate_parallax.py)
-photo_width_fraction = 0.42      # photo is this fraction of the video width (it is also kept under photo_height_fraction of the height)
-photo_height_fraction = 0.58     # small enough that the photo caption stays above the subtitles
+photo_width_fraction = 0.8 if is_vertical else 0.42      # photo is this fraction of the video width (it is also kept under photo_height_fraction of the height)
+photo_height_fraction = 0.27 if is_vertical else 0.58     # small enough that the photo caption stays above the subtitles
 photo_start_seconds = 0.5        # when the photo starts fading in
 photo_screen_fraction = 0.5      # how much of the scene the photo is fully shown for (0.5 = half), the fade in and dissolve are extra
 photo_fade_in_seconds = 1.5      # how long the photo takes to slowly fade in
@@ -50,7 +52,7 @@ shadow_margin_pixels = 30        # how far the soft shadow spreads around the ph
 shadow_strength = 0.5            # 0 = no shadow, 1 = fully black shadow
 background_darken = 0.3          # how much the background dims while the photo is showing
 caption_font_file = "/System/Library/Fonts/Helvetica.ttc"  # font used for the caption under the photo
-caption_font_size = 28           # caption text size in pixels
+caption_font_size = 32 if is_vertical else 28           # caption text size in pixels
 caption_padding_pixels = 14      # empty space around the caption text
 
 # The doc name and narrative path are passed in by the orchestrator
@@ -71,7 +73,7 @@ os.makedirs(raw_videos_folder, exist_ok=True)
 clips_folder = os.path.join(videos_folder, "animated_narrated_clips")
 os.makedirs(clips_folder, exist_ok=True)
 # The x and y pixel (in the scene image) each scene zooms toward, made by image_coords_extractor.py
-focal_coords = json.load(open(os.path.join(CONTENT_ROOT, "inputs", doc_name, "focal_coords.json")))
+focal_coords = json.load(open(os.path.join(CONTENT_ROOT, "inputs", doc_name, "focal_coords" + file_suffix + ".json")))
 
 
 def get_direction_prompt(narrative_path, scene_number):
@@ -107,7 +109,7 @@ def upload_image_to_krea(image_path):
 
 def start_video_job(start_image_url, prompt, video_seconds):
     # Ask Krea to animate the image with Seedance 1.0 Pro Fast
-    body = {"prompt": prompt, "start_image": start_image_url, "aspect_ratio": "16:9", "resolution": VIDEO_RESOLUTION, "duration": video_seconds}
+    body = {"prompt": prompt, "start_image": start_image_url, "aspect_ratio": screen_ratio, "resolution": VIDEO_RESOLUTION, "duration": video_seconds}
     response = requests.post(VIDEO_MODEL_ENDPOINT, headers=HEADERS, json=body)
     # Show what Krea answered so a missing job_id has a visible reason
     print("Krea start job response:", response.status_code, response.text)
@@ -328,13 +330,13 @@ def make_clip(raw_video_path, audio_path, final_video_path, photo_path, caption,
 
 
 # Go through every scene image in number order (so scene_2 comes before scene_10)
-image_paths = glob.glob(images_folder + "/scene_*.png")
+image_paths = keep_files_for_orientation(glob.glob(images_folder + "/scene_*.png"))
 image_paths.sort(key=lambda path: int(re.findall(r"\d+", os.path.basename(path))[0]))
 
 for image_path in image_paths:
     scene_number = re.findall(r"\d+", os.path.basename(image_path))[0]
-    raw_video_path = f"{raw_videos_folder}/scene_{scene_number}.mp4"
-    final_video_path = f"{clips_folder}/scene_{scene_number}.mp4"
+    raw_video_path = f"{raw_videos_folder}/scene_{scene_number}{file_suffix}.mp4"
+    final_video_path = f"{clips_folder}/scene_{scene_number}{file_suffix}.mp4"
 
     # Only make the scenes that were listed for this animator
     if f"scene_{scene_number}" not in video_scenes:
@@ -346,16 +348,16 @@ for image_path in image_paths:
         continue
 
     # Skip scenes with no narration audio because there is nothing to match the length to
-    audio_files = glob.glob(f"{audio_folder}/scene_{scene_number}.*")
+    audio_files = glob.glob(f"{audio_folder}/scene_{scene_number}{file_suffix}.*")
     if not audio_files:
         print("Skipping scene", scene_number, "- no audio in", audio_folder)
         continue
 
     # Use a real photo for this scene if one exists, e.g. real_photos/scene_3.jpg
-    photo_files = glob.glob(f"{real_photos_folder}/scene_{scene_number}.*")
+    photo_files = glob.glob(f"{real_photos_folder}/scene_{scene_number}{file_suffix}.*")
     photo_path = photo_files[0] if photo_files else None
     # The caption for this scene's real photo, from inputs/<doc_name>/real_images_suggestions.md
-    caption = get_caption(os.path.join(CONTENT_ROOT, "inputs", doc_name, "real_images_suggestions.md"), scene_number)
+    caption = get_caption(os.path.join(CONTENT_ROOT, "inputs", doc_name, "real_images_suggestions" + file_suffix + ".md"), scene_number)
 
     # The Krea call is commented out for now because the raw videos are already made. Turn it back on to make missing raw videos.
     # Scenes with a photo ask Krea for 7 seconds, scenes without one ask for 12 seconds.

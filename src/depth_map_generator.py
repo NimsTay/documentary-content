@@ -1,13 +1,15 @@
 # Makes a depth map for every image in images/ using the free Depth Anything V2 Small model (runs locally, ~100MB download on first run).
 # images/scene_3.png -> depth_maps/scene_3.png (white = close, black = far). animate_parallax.py uses these for parallax.
 # Run from the documentary-content folder:
-#   python src/make_depth_maps.py
+#   python src/depth_map_generator.py <doc_name>
+# Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import glob
 import os
 import re
 import sys
 from PIL import Image
 from transformers import pipeline
+from orientation_settings import file_suffix, keep_files_for_orientation
 
 # The doc name is passed in as the first argument
 doc_name = sys.argv[1]
@@ -20,11 +22,11 @@ os.makedirs(depth_maps_folder, exist_ok=True)
 depth_estimator = pipeline("depth-estimation", model="depth-anything/Depth-Anything-V2-Small-hf")
 
 # Go through every image in number order (scene_2 before scene_10)
-image_paths = sorted(glob.glob(images_folder + "/scene_*.png"), key=lambda path: int(re.findall(r"\d+", path)[-1]))
+image_paths = sorted(keep_files_for_orientation(glob.glob(images_folder + "/scene_*.png")), key=lambda path: int(re.findall(r"\d+", path)[-1]))
 
 for image_path in image_paths:
     scene_number = re.findall(r"\d+", image_path)[-1]
-    depth_map_path = depth_maps_folder + "/scene_" + scene_number + ".png"
+    depth_map_path = depth_maps_folder + "/scene_" + scene_number + file_suffix + ".png"
     print("Making", depth_map_path)
 
     # The model returns a grayscale picture where brighter means closer

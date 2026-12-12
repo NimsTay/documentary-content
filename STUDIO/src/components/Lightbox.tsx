@@ -36,9 +36,9 @@ export default function Lightbox({ items, openIndex, setOpenIndex, mediaType }: 
       <div className="lightbox-content" onClick={(event) => event.stopPropagation()}>
         {mediaType === "image" ? <img src={openItem.url} /> : <video key={openItem.url} src={openItem.url} controls autoPlay />}
         <div className="lightbox-controls">
-          <button disabled={openIndex === 0} onClick={() => setOpenIndex(openIndex - 1)}>◀ Prev</button>
+          <button disabled={openIndex === 0} onClick={() => setOpenIndex(openIndex - 1)}>Previous</button>
           <span>{openItem.label} ({openIndex + 1} / {items.length})</span>
-          <button disabled={openIndex === items.length - 1} onClick={() => setOpenIndex(openIndex + 1)}>Next ▶</button>
+          <button disabled={openIndex === items.length - 1} onClick={() => setOpenIndex(openIndex + 1)}>Next</button>
           <button onClick={() => setOpenIndex(null)}>Close</button>
         </div>
       </div>

@@ -1,5 +1,19 @@
 // Shared types for the data the server (server.js) sends to the page
 
+// The shape of the video: horizontal is 16:9, vertical is 9:16 for phones (its files end with "-mobile")
+export type Orientation = "horizontal" | "vertical";
+
+// One step of the pipeline as shown on the page. toolName is the skill, script or file behind it
+export type Step = {
+  stepNumber: number;
+  title: string;
+  toolName: string;
+  isDone: boolean;
+  hasFailed: boolean;
+  isLocked: boolean;
+  lockedReason?: string;
+};
+
 // One running or finished step of the pipeline, with its printed log
 export type Job = {
   status: "running" | "done" | "failed";
@@ -11,6 +25,8 @@ export type Scene = {
   sceneNumber: number;
   scriptText: string;
   imageFile: string | null;
+  hasThreejsPrompt: boolean;
+  threejsFile: string | null;
   audioFile: string | null;
   clipFile: string | null;
   realPhotoFile: string | null;
@@ -42,7 +58,7 @@ export type FocalPoint = {
 // focal_coords.json: { "scene_1": { x, y } }
 export type FocalCoords = Record<string, FocalPoint>;
 
-// Everything the server knows about one doc (see /api/docs/:docName/status in server.js)
+// Everything the server knows about one doc (see /api/:orientation/docs/:docName/status in server.js)
 export type DocStatus = {
   docFolderExists: boolean;
   narrativeExists: boolean;

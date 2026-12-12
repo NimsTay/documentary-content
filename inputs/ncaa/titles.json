@@ -1,0 +1,27 @@
+{
+  "video_title": "College Football's Biggest Bracket",
+  "scene_titles": {
+    "1": "Where It Began",
+    "4": "The SEC Is Born",
+    "7": "The Saban Era",
+    "10": "Crowning a Champion",
+    "12": "Saban Walks Away",
+    "15": "The Money Arrives",
+    "17": "Coaches Jump Ship",
+    "20": "The 24 Team Plan",
+    "24": "What Critics Fear"
+  },
+  "opener_stamp": "KICKOFF",
+  "scene_stamps": {
+    "1": "1869",
+    "4": "DECEMBER 1932",
+    "7": "7 TITLES",
+    "10": "BCS TO PLAYOFF",
+    "12": "JANUARY 2024",
+    "15": "2.8 BILLION",
+    "17": "91 MILLION",
+    "20": "FROM 12 TO 24",
+    "24": "FOUR WARNINGS"
+  },
+  "closer_stamp": "KEEP GAMES HEAVY"
+}

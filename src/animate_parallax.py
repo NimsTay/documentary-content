@@ -2,7 +2,8 @@
 # Optional effects (soft glow pulse, drifting haze, floating dust) are commented out: search for "TRY" and uncomment the marked lines to turn them on.
 # Each video is as long as its audio clip: images/scene_1.png + audio/audio_1.wav -> videos/clip_1.mp4
 # Keeps your exact pixels, no AI. Run from the documentary-content folder:
-#   python src/animate_parallax.py
+#   python src/animate_parallax.py <doc_name> <narrative_path> scene_3 scene_4
+# Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import glob
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+from orientation_settings import is_vertical, file_suffix, video_height, keep_files_for_orientation
 
 # The doc name is passed in as the first argument
 doc_name = sys.argv[1]
@@ -27,8 +29,8 @@ real_photos_folder = images_folder + "/real_photos"  # put real photos here name
 depth_maps_folder = "depth_maps/" + doc_name    # put grayscale depth maps here named like scene_3.png (white = close, black = far) to get parallax on scene 3
 
 # Real photo overlay settings
-photo_width_fraction = 0.42      # photo is this fraction of the video width (it is also kept under photo_height_fraction of the height)
-photo_height_fraction = 0.58     # small enough that the photo caption stays above the subtitles
+photo_width_fraction = 0.8 if is_vertical else 0.42      # photo is this fraction of the video width (it is also kept under photo_height_fraction of the height)
+photo_height_fraction = 0.27 if is_vertical else 0.58     # small enough that the photo caption stays above the subtitles
 photo_start_seconds = 0.5        # when the photo starts fading in
 photo_screen_fraction = 0.5      # how much of the scene the photo is fully shown for (0.5 = half), the fade in and dissolve are extra
 photo_fade_in_seconds = 1.5      # how long the photo takes to slowly fade in
@@ -39,12 +41,12 @@ shadow_margin_pixels = 30        # how far the soft shadow spreads around the ph
 shadow_strength = 0.5            # 0 = no shadow, 1 = fully black shadow
 background_darken = 0.3          # how much the background dims while the photo is showing
 caption_font_file = "/System/Library/Fonts/Helvetica.ttc"  # font used for the caption under the photo
-caption_font_size = 28           # caption text size in pixels
+caption_font_size = 32 if is_vertical else 28           # caption text size in pixels
 caption_padding_pixels = 14      # empty space around the caption text
 
 # The camera move for every clip. The zoom ends on each scene's x and y pixel from focal_coords.json
 motion_text = "slowly zoom in, fade in from black"
-focal_coords_file = "inputs/" + doc_name + "/focal_coords.json"
+focal_coords_file = "inputs/" + doc_name + "/focal_coords" + file_suffix + ".json"
 
 frames_per_second = 24  # must match the Krea clips (24), clips with different frame rates break the final join
 fade_in_seconds = 2
@@ -332,8 +334,8 @@ def make_clip(image_path, audio_path, clip_path, focus_x, focus_y, photo_path=No
     if pan_down:
         camera_start, camera_end = (camera_start[0], 0), (camera_end[0], image_height)
 
-    # Output is 1080 tall with the same shape as the image (width must be even for the video format)
-    output_height = 1080
+    # Output is 1080 tall (1920 for vertical) with the same shape as the image (width must be even for the video format)
+    output_height = video_height
     output_width = round(output_height * image_width / image_height / 2) * 2
 
     # TRY soft glow pulse: uncomment the next line AND the "soft glow pulse" line in the frame loop below
@@ -453,29 +455,29 @@ def make_clip(image_path, audio_path, clip_path, focus_x, focus_y, photo_path=No
 focal_coords = json.load(open(focal_coords_file))
 
 # Go through every image: scene_1.png -> audio_1 -> clip_1.mp4 (in number order, so scene_2 comes before scene_10)
-image_paths = sorted(glob.glob(images_folder + "/scene_*.png"), key=lambda path: int(re.findall(r"\d+", path)[-1]))
+image_paths = sorted(keep_files_for_orientation(glob.glob(images_folder + "/scene_*.png")), key=lambda path: int(re.findall(r"\d+", path)[-1]))
 
 for image_path in image_paths:
     scene_number = re.findall(r"\d+", image_path)[-1]
     if "scene_" + scene_number not in parallax_scenes:
         continue
-    audio_files = glob.glob(audio_folder + "/scene_" + scene_number + ".*")
+    audio_files = glob.glob(audio_folder + "/scene_" + scene_number + file_suffix + ".*")
     if not audio_files:
-        print("Skipping scene", scene_number, "- no scene_" + scene_number + " in", audio_folder + "/")
+        print("Skipping scene", scene_number, "- no scene_" + scene_number + file_suffix + " in", audio_folder + "/")
         continue
-    clip_path = clips_folder + "/scene_" + scene_number + ".mp4"
+    clip_path = clips_folder + "/scene_" + scene_number + file_suffix + ".mp4"
     # Skip scenes whose finished video is already in the animated_narrated_clips folder
     if os.path.exists(clip_path):
         print("Skipping scene", scene_number, "- video already exists")
         continue
     # Use a real photo for this scene if one exists, e.g. real_photos/scene_3.jpg
-    photo_files = glob.glob(real_photos_folder + "/scene_" + scene_number + ".*")
+    photo_files = glob.glob(real_photos_folder + "/scene_" + scene_number + file_suffix + ".*")
     photo_path = photo_files[0] if photo_files else None
     # Use a depth map for this scene if one exists, e.g. depth_maps/scene_3.png
-    depth_map_files = glob.glob(depth_maps_folder + "/scene_" + scene_number + ".*")
+    depth_map_files = glob.glob(depth_maps_folder + "/scene_" + scene_number + file_suffix + ".*")
     depth_map_path = depth_map_files[0] if depth_map_files else None
     # The caption for this scene's real photo, from inputs/<doc_name>/real_images_suggestions.md
-    caption = get_caption("inputs/" + doc_name + "/real_images_suggestions.md", scene_number)
+    caption = get_caption("inputs/" + doc_name + "/real_images_suggestions" + file_suffix + ".md", scene_number)
     # The point this scene zooms in on
     scene_focal_point = focal_coords["scene_" + scene_number]
     print("Making", clip_path, "zooming to", scene_focal_point["x"], scene_focal_point["y"], "with real photo" if photo_path else "", "with depth map" if depth_map_path else "")

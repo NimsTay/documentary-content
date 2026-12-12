@@ -242,3 +242,8 @@ __marimo__/
 
 *./renders/
 /Users/nimstay/Desktop/DEV/documentary_app/documentary-content/renders
+node_modules/
+dist/
+*.jpg
+/Users/nimstay/Desktop/DEV/documentary_app/documentary-content/STUDIO/node_modules
+documentary_app/documentary-content/STUDIO/node_modules

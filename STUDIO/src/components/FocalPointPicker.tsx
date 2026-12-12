@@ -2,17 +2,18 @@
 // Saves inputs/<doc>/focal_coords.json in the same format: { "scene_1": { "x": 1121, "y": 1109 } } (x and y in full size image pixels)
 import { useState } from "react";
 import type { MouseEvent } from "react";
-import { getFileUrl, postJson } from "../api";
-import type { Scene, FocalPoint, FocalCoords } from "../types";
+import { getFileUrl, postJson, getDocApiUrl } from "../api";
+import type { Scene, FocalPoint, FocalCoords, Orientation } from "../types";
 
 type FocalPointPickerProps = {
   docName: string;
+  orientation: Orientation;
   scenes: Scene[];
   savedFocalCoords: FocalCoords;
   onSaved: () => void;
 };
 
-export default function FocalPointPicker({ docName, scenes, savedFocalCoords, onSaved }: FocalPointPickerProps) {
+export default function FocalPointPicker({ docName, orientation, scenes, savedFocalCoords, onSaved }: FocalPointPickerProps) {
   // Only scenes with an image can get a focal point
   const scenesWithImages = scenes.filter((scene) => scene.imageFile);
 
@@ -45,7 +46,7 @@ export default function FocalPointPicker({ docName, scenes, savedFocalCoords, on
   function saveAndNext() {
     const updatedFocalCoords = { ...focalCoords, [currentSceneKey]: shownPoint! };
     setFocalCoords(updatedFocalCoords);
-    postJson("/api/docs/" + docName + "/focal-coords", updatedFocalCoords).then(onSaved);
+    postJson(getDocApiUrl(orientation, docName) + "/focal-coords", updatedFocalCoords).then(onSaved);
     setClickedPoint(null);
     if (currentSceneIndex < scenesWithImages.length - 1) {
       setCurrentSceneIndex(currentSceneIndex + 1);
@@ -69,12 +70,12 @@ export default function FocalPointPicker({ docName, scenes, savedFocalCoords, on
         {shownPoint && imageNaturalSize && <FocalMarker point={shownPoint} imageNaturalSize={imageNaturalSize} />}
       </div>
       <div className="nav-row">
-        <button disabled={currentSceneIndex === 0} onClick={() => goToScene(currentSceneIndex - 1)}>◀ Prev</button>
+        <button className="secondary" disabled={currentSceneIndex === 0} onClick={() => goToScene(currentSceneIndex - 1)}>Previous</button>
         <span>
           Scene {currentScene.sceneNumber} ({currentSceneIndex + 1} / {scenesWithImages.length}) {shownPoint ? "x=" + shownPoint.x + ", y=" + shownPoint.y : "no point yet"}
         </span>
-        <button disabled={!shownPoint} onClick={saveAndNext}>Save & Next</button>
-        <button disabled={currentSceneIndex === scenesWithImages.length - 1} onClick={() => goToScene(currentSceneIndex + 1)}>Skip ▶</button>
+        <button disabled={!shownPoint} onClick={saveAndNext}>Save and next</button>
+        <button className="secondary" disabled={currentSceneIndex === scenesWithImages.length - 1} onClick={() => goToScene(currentSceneIndex + 1)}>Skip</button>
       </div>
     </div>
   );

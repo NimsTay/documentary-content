@@ -1,10 +1,12 @@
 # TO RUN: python src/make_voice.py
 # Reads the narrative file (second argument, e.g. inputs/<doc_name>/narrative.md) and makes one ElevenLabs narration clip per scene, saved as audio/<doc_name>/scene_1.mp3, scene_2.mp3, etc. Existing clips are skipped.
+# Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import os
 import re
 import sys
 from dotenv import load_dotenv
 from elevenlabs.client import ElevenLabs
+from orientation_settings import file_suffix
 
 # The ElevenLabs key is read from the .env file, like the Krea key in image_generator.py
 load_dotenv()
@@ -27,7 +29,10 @@ model_name = "eleven_v4_turbo"
 # voice_id = "0lp4RIz96WD1RUtvEu3Q"
 
 #josh mid twenties midlands english
-voice_id = "JxfH70f7jvYhi0DKD8Xs"
+# voice_id = "JxfH70f7jvYhi0DKD8Xs"
+
+# current voice
+voice_id = "QT5OP21rKdx6dZIcS54u"
 
 storyboard_text = open(narrative_path).read()
 
@@ -38,7 +43,7 @@ scene_scripts = re.findall(r"^(?:[*-] )?script: (.+)", storyboard_text, re.IGNOR
 
 
 for scene_number, scene_script in zip(scene_numbers, scene_scripts):
-    clip_name = "scene_" + scene_number
+    clip_name = "scene_" + scene_number + file_suffix
     clip_path = os.path.join(audio_folder, clip_name + ".mp3")
     # Skip scenes that already have a clip, so only missing ones are generated (delete a clip to remake it)
     if os.path.exists(clip_path):
