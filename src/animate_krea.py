@@ -1,6 +1,6 @@
 # TO RUN (from the documentary-content folder): python src/animate_krea.py <doc_name> <narrative_path> scene_1 scene_5
 # For every listed scene that has an image in images/<doc_name>/ (scene_1.png, scene_5.png, ...) and audio in audio/<doc_name>/:
-#   1. (Krea call is commented out for now) animates the image with Krea using the scene's "* Direction:" line, the raw video is kept in videos/<doc_name>/raw/
+#   1. makes a video with Krea from the scene's "* Direction:" line only (no reference image is sent), the raw video is kept in videos/<doc_name>/raw/
 #   2. upscales the raw video to 1080p with ffmpeg
 #   3. the video is slowed down to last min(15 seconds, audio length) at one steady slow speed (no looping).
 #      If the audio is longer, the video freezes on its last frame and slowly zooms in toward the scene's point in
@@ -89,27 +89,9 @@ def get_direction_prompt(narrative_path, scene_number):
                 return line_without_bullet.replace("Direction:", "").strip()
 
 
-def upload_image_to_krea(image_path):
-    # Upload the local file so Krea gives us a URL we can use as the start image
-    # Retry a few times because the connection to Krea sometimes drops with an SSL error
-    for attempt in range(3):
-        try:
-            with open(image_path, "rb") as image_file:
-                response = requests.post(f"{API_BASE}/assets", headers=HEADERS, files={"file": (os.path.basename(image_path), image_file, "image/png")})
-            return response.json()["image_url"]
-        except requests.exceptions.SSLError:
-            print("Upload failed with an SSL error, retrying (attempt", attempt + 1, "of 3)")
-            time.sleep(5)
-
-    # Final attempt without a try/except so the real error shows if it still fails
-    with open(image_path, "rb") as image_file:
-        response = requests.post(f"{API_BASE}/assets", headers=HEADERS, files={"file": (os.path.basename(image_path), image_file, "image/png")})
-    return response.json()["image_url"]
-
-
-def start_video_job(start_image_url, prompt, video_seconds):
-    # Ask Krea to animate the image with Seedance 1.0 Pro Fast
-    body = {"prompt": prompt, "start_image": start_image_url, "aspect_ratio": screen_ratio, "resolution": VIDEO_RESOLUTION, "duration": video_seconds}
+def start_video_job(prompt, video_seconds):
+    # Ask Krea to make the video from the text prompt alone, with Seedance 1.0 Pro Fast
+    body = {"prompt": prompt, "aspect_ratio": screen_ratio, "resolution": VIDEO_RESOLUTION, "duration": video_seconds}
     response = requests.post(VIDEO_MODEL_ENDPOINT, headers=HEADERS, json=body)
     # Show what Krea answered so a missing job_id has a visible reason
     print("Krea start job response:", response.status_code, response.text)
@@ -359,13 +341,11 @@ for image_path in image_paths:
     # The caption for this scene's real photo, from inputs/<doc_name>/real_images_suggestions.md
     caption = get_caption(os.path.join(CONTENT_ROOT, "inputs", doc_name, orientation_folder, "real_images_suggestions" + file_suffix + ".md"), scene_number)
 
-    # The Krea call is commented out for now because the raw videos are already made. Turn it back on to make missing raw videos.
-    # Scenes with a photo ask Krea for 7 seconds, scenes without one ask for 12 seconds.
+    # Only ask Krea for a video when the raw one is not on disk yet
     if not os.path.exists(raw_video_path):
         direction_prompt = get_direction_prompt(narrative_path, scene_number)
         print("Animating scene", scene_number, "with prompt:", direction_prompt)
-        uploaded_image_url = upload_image_to_krea(image_path)
-        job_id = start_video_job(uploaded_image_url, direction_prompt, PHOTO_SCENE_KREA_SECONDS)
+        job_id = start_video_job(direction_prompt, PHOTO_SCENE_KREA_SECONDS)
         video_url = wait_for_video_url(job_id)
         download_video(video_url, raw_video_path)
 

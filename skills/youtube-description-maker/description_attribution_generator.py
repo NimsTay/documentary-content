@@ -4,7 +4,6 @@
 # Add --orientation vertical for the mobile version: it reads inputs/<doc_name>/vertical/real_images_suggestions-mobile.md
 import re
 import sys
-from urllib.parse import unquote
 
 # The doc name is passed in as the first argument
 doc_name = sys.argv[1]
@@ -33,16 +32,13 @@ for wikimedia_link, photographer_name, license_html in attribution_matches:
         continue
     links_already_added.append(wikimedia_link)
 
-    # The filename is the last part of the link, with %20 style codes and underscores turned back into normal text
-    image_filename = unquote(wikimedia_link.split("/wiki/")[1]).replace("_", " ")
     # Remove the html tags and the commas around the license name
     license_name = re.sub(r"<.*?>", "", license_html).strip(" ,")
 
     attribution_text += "\n"
-    attribution_text += "* filename: " + image_filename + "\n"
     attribution_text += "* photographer: " + photographer_name + "\n"
     attribution_text += "* license: " + license_name + "\n"
     attribution_text += "* link: " + wikimedia_link + "\n"
 
-# Printed instead of saved, the skill pastes this at the end of description.txt
+# Printed instead of saved, the skill pastes this at the end of description.md
 print(attribution_text)

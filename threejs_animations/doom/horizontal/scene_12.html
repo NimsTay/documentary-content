@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Abandoned throne chamber</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Timing ----------
+// The real video is 10.08 s. The brief was written for 13 s, so every cue below
+// uses "script time" (0..13) and the real clock is stretched onto it.
+const VIDEO_DURATION = 10.08;
+const SCRIPT_DURATION = 13;
+const ASPECT = 16 / 9;
+
+// ---------- Renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.9;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.VSMShadowMap; // VSM supports a soft shadow radius
+document.body.appendChild(renderer.domElement);
+
+// ---------- Scene, fog, no sky ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#05070c');
+scene.fog = new THREE.FogExp2('#05070c', 0.035);
+
+// Small environment map only so the metals have something to reflect
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// 40 mm lens on a 24 mm tall sensor gives about 33.4 degrees vertical fov
+const camera = new THREE.PerspectiveCamera(33.4, ASPECT, 0.1, 100);
+
+// ---------- Canvas texture helpers ----------
+// Noise canvas with dust speckles and thin scratches, used as a bump map
+function makeDustAndScratchTexture(size, speckleCount, scratchCount) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < speckleCount; i++) {
+    const shade = 80 + Math.random() * 120;
+    ctx.fillStyle = `rgba(${shade},${shade},${shade},0.5)`;
+    ctx.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2, 1 + Math.random() * 2);
+  }
+  ctx.lineWidth = 1;
+  for (let i = 0; i < scratchCount; i++) {
+    const startX = Math.random() * size;
+    const startY = Math.random() * size;
+    const shade = Math.random() > 0.5 ? 40 : 220;
+    ctx.strokeStyle = `rgba(${shade},${shade},${shade},0.6)`;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(startX + (Math.random() - 0.5) * 60, startY + (Math.random() - 0.5) * 60);
+    ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+// Floor colour map: 0.6 m tiles on a 30 m floor, grout lines, one cracked tile
+function makeFloorTileTexture() {
+  const size = 2048;
+  const tileCount = 50;
+  const tilePixels = size / tileCount;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#6a6a6a'; // grout colour
+  ctx.fillRect(0, 0, size, size);
+  for (let row = 0; row < tileCount; row++) {
+    for (let col = 0; col < tileCount; col++) {
+      const shade = 190 + Math.random() * 60;
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(col * tilePixels + 1.5, row * tilePixels + 1.5, tilePixels - 3, tilePixels - 3);
+    }
+  }
+  // Floor x,z in metres -> canvas pixels
+  const crackX = (2.4 + 15) / 30 * size;
+  const crackY = (2.6 + 15) / 30 * size;
+  ctx.strokeStyle = '#1a1a1a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(crackX - 18, crackY - 20);
+  ctx.lineTo(crackX - 6, crackY - 6);
+  ctx.lineTo(crackX + 2, crackY + 4);
+  ctx.lineTo(crackX + 14, crackY + 10);
+  ctx.lineTo(crackX + 20, crackY + 22);
+  ctx.stroke();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.anisotropy = 8;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+const dustBumpTexture = makeDustAndScratchTexture(512, 6000, 120);
+
+// ---------- Materials ----------
+const floorMaterial = new THREE.MeshStandardMaterial({
+  color: '#17181d', roughness: 0.4, map: makeFloorTileTexture(),
+  bumpMap: dustBumpTexture, bumpScale: 1.5, envMapIntensity: 0.2
+});
+dustBumpTexture.repeat.set(10, 10);
+
+const daisMaterial = new THREE.MeshStandardMaterial({
+  color: '#25262c', roughness: 0.8, bumpMap: dustBumpTexture, bumpScale: 2, envMapIntensity: 0.15
+});
+const throneMaterial = new THREE.MeshStandardMaterial({
+  color: '#101a38', roughness: 0.35, metalness: 0.8,
+  bumpMap: dustBumpTexture, bumpScale: 2, envMapIntensity: 0.4
+});
+const goldMaterial = new THREE.MeshStandardMaterial({
+  color: '#c9a23a', roughness: 0.3, metalness: 1.0,
+  roughnessMap: dustBumpTexture, bumpMap: dustBumpTexture, bumpScale: 1, envMapIntensity: 0.5
+});
+const shardMaterial = new THREE.MeshStandardMaterial({
+  color: '#d4af37', roughness: 0.25, metalness: 1.0, emissive: '#ffd770', emissiveIntensity: 0, envMapIntensity: 0.5
+});
+const grooveMaterial = new THREE.MeshStandardMaterial({
+  color: '#3be0d0', emissive: '#3be0d0', emissiveIntensity: 1.4
+});
+const helmetMaterial = new THREE.MeshStandardMaterial({
+  color: '#2a2f3a', roughness: 0.35, metalness: 0.9, side: THREE.DoubleSide,
+  bumpMap: dustBumpTexture, bumpScale: 1, envMapIntensity: 0.5
+});
+const pillarMaterial = new THREE.MeshStandardMaterial({
+  color: '#2b2c33', roughness: 0.85, bumpMap: dustBumpTexture, bumpScale: 2, envMapIntensity: 0.15
+});
+
+// ---------- Geometry helpers ----------
+// Extrude a shape upward (shape lives in the XZ plane, height goes along +Y)
+function makeUprightExtrusion(shape, height, bevelSize) {
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: height, bevelEnabled: bevelSize > 0, bevelSize: bevelSize,
+    bevelThickness: bevelSize, bevelSegments: 2, curveSegments: 24
+  });
+  geometry.rotateX(-Math.PI / 2);
+  return geometry;
+}
+
+function makeRectShape(width, depth) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-width / 2, -depth / 2);
+  shape.lineTo(width / 2, -depth / 2);
+  shape.lineTo(width / 2, depth / 2);
+  shape.lineTo(-width / 2, depth / 2);
+  shape.closePath();
+  return shape;
+}
+
+function makeRoundedRectShape(width, depth, radius) {
+  const halfW = width / 2, halfD = depth / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfW + radius, -halfD);
+  shape.lineTo(halfW - radius, -halfD);
+  shape.quadraticCurveTo(halfW, -halfD, halfW, -halfD + radius);
+  shape.lineTo(halfW, halfD - radius);
+  shape.quadraticCurveTo(halfW, halfD, halfW - radius, halfD);
+  shape.lineTo(-halfW + radius, halfD);
+  shape.quadraticCurveTo(-halfW, halfD, -halfW, halfD - radius);
+  shape.lineTo(-halfW, -halfD + radius);
+  shape.quadraticCurveTo(-halfW, -halfD, -halfW + radius, -halfD);
+  return shape;
+}
+
+function addMesh(geometry, material, x, y, z, castShadow = true, receiveShadow = true) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = castShadow;
+  mesh.receiveShadow = receiveShadow;
+  scene.add(mesh);
+  return mesh;
+}
+
+// ---------- Floor ----------
+const floorGeometry = new THREE.PlaneGeometry(30, 30);
+floorGeometry.rotateX(-Math.PI / 2);
+addMesh(floorGeometry, floorMaterial, 0, 0, 0, false, true);
+
+// ---------- Dais: 3 steps, each with a teal groove on its front edge ----------
+const stepWidths = [4.0, 3.4, 2.8];
+const stepDepth = 2.2;
+const stepHeight = 0.2;
+const grooveMeshes = [];
+for (let stepIndex = 0; stepIndex < 3; stepIndex++) {
+  const stepBaseY = stepIndex * stepHeight;
+  const stepCenterZ = -0.3 * stepIndex; // each step sits 0.3 m further back
+  const stepGeometry = makeUprightExtrusion(makeRectShape(stepWidths[stepIndex], stepDepth), stepHeight - 0.04, 0.02);
+  addMesh(stepGeometry, daisMaterial, 0, stepBaseY + 0.02, stepCenterZ);
+
+  // Groove: thin 0.04 m wide strip along the front edge on top of the step
+  const frontEdgeZ = stepCenterZ + stepDepth / 2;
+  const grooveGeometry = new THREE.BoxGeometry(stepWidths[stepIndex] - 0.2, 0.01, 0.04);
+  const groove = addMesh(grooveGeometry, grooveMaterial, 0, stepBaseY + stepHeight + 0.005, frontEdgeZ - 0.06, false, false);
+  grooveMeshes.push(groove);
+}
+
+// ---------- Throne ----------
+const topStepY = 0.6;
+// Seat: 0.7 wide, 0.65 deep, 0.5 high
+addMesh(makeUprightExtrusion(makeRoundedRectShape(0.7, 0.65, 0.04), 0.5, 0), throneMaterial, 0, topStepY, -0.4);
+
+// Back: 1.0 wide, 2.6 tall, pointed arched top, 0.12 thick
+function makePointedArchShape(width, height) {
+  const half = width / 2;
+  const shoulderY = height - 0.7;
+  const shape = new THREE.Shape();
+  shape.moveTo(-half, 0);
+  shape.lineTo(half, 0);
+  shape.lineTo(half, shoulderY);
+  shape.bezierCurveTo(half, shoulderY + 0.45, half * 0.4, height - 0.1, 0, height);
+  shape.bezierCurveTo(-half * 0.4, height - 0.1, -half, shoulderY + 0.45, -half, shoulderY);
+  shape.closePath();
+  return shape;
+}
+const backGeometry = new THREE.ExtrudeGeometry(makePointedArchShape(1.0, 2.6), {
+  depth: 0.12, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 2
+});
+addMesh(backGeometry, throneMaterial, 0, topStepY, -0.85);
+
+// Gold edging: a 0.04 wide border (outer arch with an inner arch hole)
+const edgingShape = makePointedArchShape(1.0, 2.6);
+const edgingHole = makePointedArchShape(0.92, 2.56);
+edgingHole.getPoints().forEach(() => {}); // keep hole shape as a plain path below
+edgingShape.holes.push(new THREE.Path(edgingHole.getPoints(24).reverse()));
+const edgingGeometry = new THREE.ExtrudeGeometry(edgingShape, { depth: 0.14, bevelEnabled: false });
+addMesh(edgingGeometry, goldMaterial, 0, topStepY, -0.86);
+
+// Two armrests: 0.15 wide, 0.7 long, 0.65 high, rounded ends
+const armrestGeometry = makeUprightExtrusion(makeRoundedRectShape(0.15, 0.7, 0.07), 0.65, 0);
+addMesh(armrestGeometry, throneMaterial, -0.425, topStepY, -0.4);
+addMesh(armrestGeometry, throneMaterial, 0.425, topStepY, -0.4);
+
+// ---------- Helmet (lathe shell, brow ridge, visor slit, flared collar) ----------
+const helmetGroup = new THREE.Group();
+helmetGroup.position.set(0, 1.1, -0.3);
+scene.add(helmetGroup);
+
+// Shell profile: x = radius (0.12 max = 0.24 wide), y = height (0.3 tall)
+const shellProfile = [
+  [0.09, 0.0], [0.115, 0.04], [0.12, 0.12], [0.115, 0.2], [0.09, 0.27], [0.045, 0.298], [0.0, 0.3]
+].map(point => new THREE.Vector2(point[0], point[1]));
+const shellMesh = new THREE.Mesh(new THREE.LatheGeometry(shellProfile, 48), helmetMaterial);
+shellMesh.position.y = 0.04; // sits on the collar
+shellMesh.castShadow = true;
+shellMesh.receiveShadow = true;
+helmetGroup.add(shellMesh);
+
+// Brow ridge: half torus on the +Z (front) side
+const browGeometry = new THREE.TorusGeometry(0.118, 0.014, 8, 32, Math.PI);
+const browMesh = new THREE.Mesh(browGeometry, helmetMaterial);
+browMesh.rotation.x = Math.PI / 2;
+browMesh.position.y = 0.04 + 0.19;
+browMesh.castShadow = true;
+helmetGroup.add(browMesh);
+
+// Visor slit: dark arc strip 0.16 long and 0.02 high facing +Z
+const slitRadius = 0.1215;
+const slitArcAngle = 0.16 / slitRadius;
+const slitGeometry = new THREE.CylinderGeometry(slitRadius, slitRadius, 0.02, 16, 1, true, -slitArcAngle / 2, slitArcAngle);
+const slitMesh = new THREE.Mesh(slitGeometry, new THREE.MeshBasicMaterial({ color: '#000000', side: THREE.DoubleSide }));
+slitMesh.position.y = 0.04 + 0.14;
+helmetGroup.add(slitMesh);
+
+// Collar: deformed lathe, flares out to 0.5 m wide (0.25 radius) at the top
+const collarProfile = [
+  [0.1, 0.0], [0.13, 0.015], [0.18, 0.04], [0.23, 0.065], [0.25, 0.085], [0.245, 0.09]
+].map(point => new THREE.Vector2(point[0], point[1]));
+const collarGeometry = new THREE.LatheGeometry(collarProfile, 64);
+const collarPositions = collarGeometry.attributes.position;
+for (let i = 0; i < collarPositions.count; i++) {
+  const x = collarPositions.getX(i);
+  const z = collarPositions.getZ(i);
+  const angle = Math.atan2(z, x);
+  const wobble = 1 + 0.05 * Math.sin(angle * 5) + 0.03 * Math.sin(angle * 11 + 1);
+  collarPositions.setX(i, x * wobble);
+  collarPositions.setZ(i, z * wobble);
+}
+collarGeometry.computeVertexNormals();
+const collarMesh = new THREE.Mesh(collarGeometry, helmetMaterial);
+collarMesh.castShadow = true;
+collarMesh.receiveShadow = true;
+helmetGroup.add(collarMesh);
+
+// ---------- Gold shard: flat extruded triangle, 0.2 m long ----------
+const shardShape = new THREE.Shape();
+shardShape.moveTo(0, 0);
+shardShape.lineTo(0.2, 0.02);
+shardShape.lineTo(0.07, 0.07);
+shardShape.closePath();
+const shardGeometry = new THREE.ExtrudeGeometry(shardShape, { depth: 0.006, bevelEnabled: false });
+shardGeometry.rotateX(-Math.PI / 2);
+addMesh(shardGeometry, shardMaterial, 2.2, 0.01, 3.2);
+
+// ---------- Pillars: 12 m tall, 1.2 m wide, 6 flutes, 0.06 bevel ----------
+function makeFlutedPillarShape() {
+  const shape = new THREE.Shape();
+  const pointCount = 120;
+  for (let i = 0; i < pointCount; i++) {
+    const angle = (i / pointCount) * Math.PI * 2;
+    const grooveDepth = 0.06 * Math.pow(Math.max(0, Math.cos(angle * 6)), 4);
+    const radius = 0.54 - grooveDepth; // 0.54 + 0.06 bevel = 0.6 radius
+    const x = Math.cos(angle) * radius;
+    const y = Math.sin(angle) * radius;
+    if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+  }
+  shape.closePath();
+  return shape;
+}
+const pillarGeometry = makeUprightExtrusion(makeFlutedPillarShape(), 12, 0.06);
+addMesh(pillarGeometry, pillarMaterial, -7, 0, -8, true, true);
+addMesh(pillarGeometry, pillarMaterial, 7, 0, -10, true, true);
+
+// ---------- Arched window at (9, 5, -4): 3 m wide, 8 m tall, 0.3 m frame ----------
+function makeArchWindowShape(halfWidth, bottomY, shoulderY) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfWidth, bottomY);
+  shape.lineTo(halfWidth, bottomY);
+  shape.lineTo(halfWidth, shoulderY);
+  shape.absarc(0, shoulderY, halfWidth, 0, Math.PI, false);
+  shape.closePath();
+  return shape;
+}
+const windowOuterShape = makeArchWindowShape(1.5, 0, 6.5);
+const windowInnerShape = makeArchWindowShape(1.2, 0, 6.5);
+windowOuterShape.holes.push(new THREE.Path(windowInnerShape.getPoints(32).reverse()));
+const windowFrameGeometry = new THREE.ExtrudeGeometry(windowOuterShape, { depth: 0.3, bevelEnabled: false });
+windowFrameGeometry.translate(0, 0, -0.15);
+addMesh(windowFrameGeometry, pillarMaterial, 9, 1, -4, true, true);
+
+// Teal glow behind the frame
+const windowGlowMesh = new THREE.Mesh(
+  new THREE.ShapeGeometry(windowInnerShape, 32),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color('#3be0d0').multiplyScalar(0.8) })
+);
+windowGlowMesh.position.set(9, 1, -4.1);
+scene.add(windowGlowMesh);
+
+// ---------- Lights ----------
+scene.add(new THREE.AmbientLight('#0a0d14', 0.3));
+
+const spotLight = new THREE.SpotLight('#cfe6ff', 8, 0, THREE.MathUtils.degToRad(14), 0.6, 0);
+spotLight.position.set(0, 12, 1);
+spotLight.target.position.set(0, 1.25, -0.3); // aimed at the helmet
+spotLight.castShadow = true;
+spotLight.shadow.mapSize.set(2048, 2048);
+spotLight.shadow.radius = 5;
+spotLight.shadow.blurSamples = 16;
+spotLight.shadow.camera.near = 5;
+spotLight.shadow.camera.far = 20;
+spotLight.shadow.bias = -0.0005;
+scene.add(spotLight, spotLight.target);
+
+// Physical falloff makes intensity 2 invisible at 10 m, so scale it up
+const tealLight = new THREE.PointLight('#3be0d0', 2 * 40, 0, 2);
+tealLight.position.set(9, 4, -4);
+scene.add(tealLight);
+
+// ---------- Particles (billboard quads drawn by custom shaders) ----------
+const particleFragmentShader = `
+  uniform vec3 uColor;
+  uniform float uAlpha;
+  varying vec2 vUv;
+  varying float vFade;
+  void main() {
+    float distanceFromCenter = length(vUv - 0.5) * 2.0;
+    float soft = 1.0 - smoothstep(0.0, 1.0, distanceFromCenter);
+    float alpha = soft * soft * uAlpha * vFade;
+    gl_FragColor = vec4(uColor, alpha);
+  }
+`;
+
+function makeInstancedQuads(seedValues, material) {
+  const geometry = new THREE.InstancedBufferGeometry();
+  const plane = new THREE.PlaneGeometry(1, 1);
+  geometry.index = plane.index;
+  geometry.setAttribute('position', plane.attributes.position);
+  geometry.setAttribute('uv', plane.attributes.uv);
+  geometry.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedValues, 4));
+  geometry.instanceCount = seedValues.length / 4;
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 5;
+  scene.add(mesh);
+  return mesh;
+}
+
+// 150 dust specks drifting down inside the spot beam at 0.05 m/s
+const dustCount = 150;
+const dustSeeds = new Float32Array(dustCount * 4);
+for (let i = 0; i < dustCount; i++) {
+  dustSeeds[i * 4 + 0] = Math.random() * Math.PI * 2;   // angle around the beam axis
+  dustSeeds[i * 4 + 1] = Math.sqrt(Math.random());      // fraction of the beam radius
+  dustSeeds[i * 4 + 2] = Math.random() * 5.7;           // start height offset
+  dustSeeds[i * 4 + 3] = Math.random() * 6.28;          // wobble phase
+}
+const dustMaterial = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: {
+    uTime: { value: 0 }, uSize: { value: 0.025 },
+    uSpotPos: { value: new THREE.Vector3(0, 12, 1) },
+    uTarget: { value: new THREE.Vector3(0, 1.25, -0.3) },
+    uColor: { value: new THREE.Color('#cfe6ff') }, uAlpha: { value: 0.6 }
+  },
+  vertexShader: `
+    attribute vec4 aSeed;
+    uniform float uTime, uSize;
+    uniform vec3 uSpotPos, uTarget;
+    varying vec2 vUv;
+    varying float vFade;
+    void main() {
+      float y = 0.3 + mod(aSeed.z - 0.05 * uTime, 5.7);
+      float alongBeam = (y - uTarget.y) / (uSpotPos.y - uTarget.y);
+      vec3 axisPoint = uTarget + (uSpotPos - uTarget) * alongBeam;
+      float beamRadius = (uSpotPos.y - y) * 0.22;
+      vec3 center = axisPoint + vec3(cos(aSeed.x), 0.0, sin(aSeed.x)) * aSeed.y * beamRadius;
+      center.x += 0.05 * sin(uTime * 0.5 + aSeed.w);
+      center.z += 0.05 * cos(uTime * 0.4 + aSeed.w);
+      vec4 viewPos = viewMatrix * vec4(center, 1.0);
+      viewPos.xy += position.xy * uSize;
+      vUv = uv;
+      vFade = 0.6 + 0.4 * sin(uTime * 0.8 + aSeed.w * 3.0);
+      gl_Position = projectionMatrix * viewPos;
+    }`,
+  fragmentShader: particleFragmentShader
+});
+makeInstancedQuads(dustSeeds, dustMaterial);
+
+// Low mist creeping along the floor at 0.1 m/s (kept away from the camera path)
+const mistCount = 40;
+const mistSeeds = new Float32Array(mistCount * 4);
+for (let i = 0; i < mistCount; i++) {
+  mistSeeds[i * 4 + 0] = Math.random() * 24 - 12;       // start x
+  mistSeeds[i * 4 + 1] = 0.12 + Math.random() * 0.25;   // height
+  mistSeeds[i * 4 + 2] = -10 + Math.random() * 12;      // z between -10 and 2
+  mistSeeds[i * 4 + 3] = 2.5 + Math.random() * 2.5;     // size
+}
+const mistMaterial = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: {
+    uTime: { value: 0 }, uColor: { value: new THREE.Color('#1c2a36') }, uAlpha: { value: 0.07 }
+  },
+  vertexShader: `
+    attribute vec4 aSeed;
+    uniform float uTime;
+    varying vec2 vUv;
+    varying float vFade;
+    void main() {
+      float shifted = mod(aSeed.x + 0.1 * uTime + 12.0, 24.0);
+      vec3 center = vec3(shifted - 12.0, aSeed.y, aSeed.z);
+      vFade = smoothstep(0.0, 4.0, shifted) * (1.0 - smoothstep(20.0, 24.0, shifted));
+      vec4 viewPos = viewMatrix * vec4(center, 1.0);
+      viewPos.xy += position.xy * aSeed.w;
+      vUv = uv;
+      gl_Position = projectionMatrix * viewPos;
+    }`,
+  fragmentShader: particleFragmentShader
+});
+makeInstancedQuads(mistSeeds, mistMaterial);
+
+// ---------- Post processing ----------
+const renderTarget = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.15, 0.3, 1.2)); // strength, radius, threshold
+composer.addPass(new OutputPass());
+
+// Grade pass: gentle vignette, fine film grain, fade
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime, uFade;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float distanceFromCenter = length(vUv - 0.5);
+      color *= 1.0 - 0.45 * smoothstep(0.3, 0.85, distanceFromCenter);
+      color += (hash(vUv * 1000.0 + fract(uTime) * 50.0) - 0.5) * 0.03;
+      color *= uFade;
+      if (any(isnan(color)) || any(isinf(color))) color = vec3(0.0);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- Canvas sizing: largest 16:9 box that fits, centered ----------
+function resize() {
+  let width = window.innerWidth;
+  let height = Math.round(width / ASPECT);
+  if (height > window.innerHeight) {
+    height = window.innerHeight;
+    width = Math.round(height * ASPECT);
+  }
+  renderer.setSize(width, height);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(width, height);
+  renderer.domElement.style.left = ((window.innerWidth - width) / 2) + 'px';
+  renderer.domElement.style.top = ((window.innerHeight - height) / 2) + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- Camera path (script time keys) ----------
+const cameraKeyTimes = [0, 5, 9, 13];
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.5, 1.0, 5.0), new THREE.Vector3(1.4, 1.6, 7.0),
+  new THREE.Vector3(2.2, 2.2, 9.0), new THREE.Vector3(3.0, 2.6, 11.0)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 1.2, 0), new THREE.Vector3(-0.2, 1.4, -0.5),
+  new THREE.Vector3(-0.3, 1.5, -1), new THREE.Vector3(-0.5, 1.6, -2)
+]);
+const windowCenter = new THREE.Vector3(9, 5, -4);
+
+function smooth(edgeStart, edgeEnd, value) {
+  const x = Math.min(Math.max((value - edgeStart) / (edgeEnd - edgeStart), 0), 1);
+  return x * x * (3 - 2 * x);
+}
+
+// Gentle ease over the whole move (half linear, half smoothstep)
+function easeScriptTime(scriptTime) {
+  const progress = scriptTime / SCRIPT_DURATION;
+  return SCRIPT_DURATION * (0.5 * progress + 0.5 * smooth(0, 1, progress));
+}
+
+function curveParamFromTime(scriptTime) {
+  for (let i = 0; i < 3; i++) {
+    if (scriptTime <= cameraKeyTimes[i + 1]) {
+      const localProgress = (scriptTime - cameraKeyTimes[i]) / (cameraKeyTimes[i + 1] - cameraKeyTimes[i]);
+      return (i + localProgress) / 3;
+    }
+  }
+  return 1;
+}
+
+// ---------- Cue helpers ----------
+// Teal groove strength: full, one quick flicker at 7 s, then fade to 30 percent
+function grooveStrength(scriptTime) {
+  if (scriptTime < 7.0) return 1;
+  if (scriptTime < 7.4) return Math.floor(scriptTime * 15) % 2 === 0 ? 0.15 : 1;
+  return 1 - 0.7 * smooth(7.4, SCRIPT_DURATION, scriptTime);
+}
+
+// ---------- Main loop (everything derives from the master clock) ----------
+const startMilliseconds = performance.now();
+const cameraLook = new THREE.Vector3();
+
+function frame() {
+  const videoTime = ((performance.now() - startMilliseconds) / 1000) % VIDEO_DURATION;
+  const scriptTime = videoTime * SCRIPT_DURATION / VIDEO_DURATION;
+  const progress = scriptTime / SCRIPT_DURATION;
+
+  // Camera: position and look curves, window takes over the focus from 10 s
+  const curveParam = curveParamFromTime(easeScriptTime(scriptTime));
+  camera.position.copy(cameraPositionCurve.getPoint(curveParam));
+  cameraLook.copy(cameraLookCurve.getPoint(curveParam));
+  cameraLook.lerp(windowCenter, 0.85 * smooth(10, 13, scriptTime));
+  camera.position.x += Math.sin(videoTime * 1.3) * 0.004; // tiny handheld sway
+  camera.position.y += Math.sin(videoTime * 1.7) * 0.003;
+  camera.lookAt(cameraLook);
+
+  // Spot: dims from 8 to 4 and sways 0.8 m to the left, still aimed at the helmet
+  spotLight.intensity = 8 - 4 * progress;
+  spotLight.position.x = -0.8 * smooth(0, 1, progress);
+  dustMaterial.uniforms.uSpotPos.value.copy(spotLight.position);
+
+  // Teal grooves
+  grooveMaterial.emissiveIntensity = 1.4 * grooveStrength(scriptTime);
+
+  // Shard glints once around 6 s
+  const glintAmount = Math.max(0, Math.sin((scriptTime - 6.0) / 0.5 * Math.PI));
+  shardMaterial.emissiveIntensity = (scriptTime > 6.0 && scriptTime < 6.5) ? glintAmount * 1.2 : 0;
+
+  // Particles use script time so their speeds match the brief
+  dustMaterial.uniforms.uTime.value = scriptTime;
+  mistMaterial.uniforms.uTime.value = scriptTime;
+
+  // Short fade in and out hides the loop point
+  gradePass.uniforms.uFade.value = smooth(0, 0.4, videoTime) * (1 - smooth(VIDEO_DURATION - 0.4, VIDEO_DURATION, videoTime));
+  gradePass.uniforms.uTime.value = videoTime;
+
+  composer.render();
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>

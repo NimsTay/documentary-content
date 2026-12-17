@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Helmet on the dock</title>
+<style>
+  /* black page with the 9:16 picture in the middle */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  #picture { position: relative; }
+  canvas { display: block; }
+  /* halftone dots over the whole picture, like the printed look of the scene image */
+  #halftone { position: absolute; inset: 0; pointer-events: none; background-image: radial-gradient(#000 25%, transparent 30%); background-size: 6px 6px; opacity: 0.12; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="picture"><div id="halftone"></div></div>
+<script type="module">
+import * as THREE from 'three';
+
+const DURATION_SECONDS = 8.8;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.getElementById('picture').prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0xd89a6a, 0.02);
+
+// Portrait camera, aspect is always 9 / 16
+const camera = new THREE.PerspectiveCamera(42, 9 / 16, 0.05, 400);
+
+// ---------- lights ----------
+// warm low sun from the left with soft shadows
+const sunLight = new THREE.DirectionalLight(0xffc27a, 2.2);
+sunLight.position.set(-8, 3, 4);
+sunLight.target.position.set(0, 0.5, 0);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.left = -7;
+sunLight.shadow.camera.right = 7;
+sunLight.shadow.camera.top = 7;
+sunLight.shadow.camera.bottom = -7;
+sunLight.shadow.camera.far = 30;
+sunLight.shadow.bias = -0.0005;
+scene.add(sunLight);
+scene.add(sunLight.target);
+// purple fill so the shadows are not black
+scene.add(new THREE.AmbientLight(0x8a6a8a, 1.2));
+
+// Three flat shade steps give the illustrated look
+const shadeSteps = new THREE.DataTexture(new Uint8Array([90, 170, 255]), 3, 1, THREE.RedFormat);
+shadeSteps.needsUpdate = true;
+
+// ---------- helpers ----------
+
+// A flat colored shape facing the camera, points are world x and y, placed at world z
+let flatShapeCount = 0;
+function flatShape(points, color, z, opacity = 1) {
+  flatShapeCount++;
+  const geometry = new THREE.ShapeGeometry(new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y))));
+  const material = new THREE.MeshBasicMaterial({ color: color, transparent: opacity < 1, opacity: opacity, depthWrite: opacity === 1, fog: false, side: THREE.DoubleSide });
+  // stops overlapping flat shapes from flickering
+  material.polygonOffset = true;
+  material.polygonOffsetUnits = -4 * flatShapeCount;
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.z = z;
+  scene.add(mesh);
+  return mesh;
+}
+
+// A flat oval
+function flatOval(centerX, centerY, radiusX, radiusY, color, z, opacity = 1) {
+  const points = [];
+  for (let step = 0; step < 40; step++) {
+    const angle = step / 40 * Math.PI * 2;
+    points.push([centerX + Math.cos(angle) * radiusX, centerY + Math.sin(angle) * radiusY]);
+  }
+  return flatShape(points, color, z, opacity);
+}
+
+// A flat rounded hill that reaches below the horizon
+function flatHill(centerX, width, peakHeight, color, z) {
+  const points = [];
+  const steps = 30;
+  for (let step = 0; step <= steps; step++) {
+    const along = step / steps;
+    points.push([centerX - width / 2 + width * along, -10 + (peakHeight + 10) * Math.pow(Math.sin(Math.PI * along), 1.2)]);
+  }
+  return flatShape(points, color, z);
+}
+
+// A shaded 3D part with a dark outline, so every shape is easy to tell apart
+function solidPart(parent, geometry, material, x = 0, y = 0, z = 0) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 35), new THREE.LineBasicMaterial({ color: 0x1a1020 })));
+  parent.add(mesh);
+  return mesh;
+}
+
+function toonMaterial(color, extraSettings = {}) {
+  return new THREE.MeshToonMaterial({ color: color, gradientMap: shadeSteps, ...extraSettings });
+}
+
+// Soft round dot texture, used for glows and mist
+const dotCanvas = document.createElement('canvas');
+dotCanvas.width = 64;
+dotCanvas.height = 64;
+const dotContext = dotCanvas.getContext('2d');
+const dotGradient = dotContext.createRadialGradient(32, 32, 0, 32, 32, 32);
+dotGradient.addColorStop(0, 'rgba(255,255,255,1)');
+dotGradient.addColorStop(1, 'rgba(255,255,255,0)');
+dotContext.fillStyle = dotGradient;
+dotContext.fillRect(0, 0, 64, 64);
+const dotTexture = new THREE.CanvasTexture(dotCanvas);
+
+// ---------- sky and far background (flat layers, back to front) ----------
+// sky gradient: cream at the horizon, pink in the middle, lavender at the top
+const skyCanvas = document.createElement('canvas');
+skyCanvas.width = 8;
+skyCanvas.height = 512;
+const skyContext = skyCanvas.getContext('2d');
+const skyGradient = skyContext.createLinearGradient(0, 0, 0, 512);
+skyGradient.addColorStop(0, '#9d8fb8');
+skyGradient.addColorStop(0.35, '#f0a8a8');
+skyGradient.addColorStop(0.65, '#f8cfa0');
+skyGradient.addColorStop(0.8125, '#fff0c8');
+skyGradient.addColorStop(1, '#fff0c8');
+skyContext.fillStyle = skyGradient;
+skyContext.fillRect(0, 0, 8, 512);
+const sky = new THREE.Mesh(new THREE.PlaneGeometry(700, 320), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(skyCanvas), fog: false }));
+sky.position.set(0, 100, -150);
+scene.add(sky);
+
+// pale sun and flat clouds
+flatOval(-18, 6, 9, 9, 0xfff6dc, -130);
+flatOval(-25, 52, 38, 12, 0xf2a3ab, -125);
+flatOval(-28, 22, 34, 8, 0xf7c17f, -125);
+flatOval(24, 30, 28, 9, 0xe8689c, -125);
+flatOval(20, 12, 36, 7, 0xfff0cf, -124);
+flatOval(-5, 38, 40, 4, 0xf9d4b0, -124, 0.7);
+
+// hills and a far tree line
+flatHill(-25, 90, 14, 0xe9985e, -110);
+flatHill(30, 90, 12, 0xb89cc4, -105);
+const farTreeLinePoints = [[-160, -10]];
+for (let treeNumber = 0; treeNumber <= 80; treeNumber++) farTreeLinePoints.push([-160 + treeNumber * 4, 2 + (treeNumber % 2) * 4 + Math.sin(treeNumber * 1.7) * 1.5]);
+farTreeLinePoints.push([160, -10]);
+flatShape(farTreeLinePoints, 0x8a7a88, -75);
+
+// ---------- lake with soft ripples ----------
+const lakeMaterial = new THREE.ShaderMaterial({
+  uniforms: { time: { value: 0 } },
+  vertexShader: `
+    varying vec3 worldPosition;
+    void main() {
+      worldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
+      gl_Position = projectionMatrix * viewMatrix * vec4(worldPosition, 1.0);
+    }`,
+  fragmentShader: `
+    uniform float time;
+    varying vec3 worldPosition;
+    void main() {
+      // blue near the dock, peach near the far shore
+      float farAmount = smoothstep(2.0, -28.0, worldPosition.z);
+      vec3 color = mix(vec3(0.17, 0.29, 0.39), vec3(0.95, 0.71, 0.56), farAmount);
+      // soft ripple bands
+      float ripple = sin(worldPosition.x * 2.6 + time * 0.6) * sin(worldPosition.z * 1.7 - time * 0.4);
+      color += vec3(0.08, 0.07, 0.05) * smoothstep(0.55, 0.65, ripple);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+const lake = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), lakeMaterial);
+lake.rotation.x = -Math.PI / 2;
+scene.add(lake);
+
+// ---------- shore ----------
+const shoreGround = new THREE.Mesh(new THREE.BoxGeometry(300, 0.6, 25), toonMaterial(0x4a4a45));
+shoreGround.position.set(0, 0, -32.5);
+scene.add(shoreGround);
+
+// cabin: walls, pitched roof and a glowing window
+const cabin = new THREE.Group();
+cabin.position.set(-6, 0.3, -22);
+scene.add(cabin);
+solidPart(cabin, new THREE.BoxGeometry(5, 2.5, 4), toonMaterial(0x9a6244), 0, 1.25, 0);
+const roofShape = new THREE.Shape([new THREE.Vector2(-2.8, 0), new THREE.Vector2(2.8, 0), new THREE.Vector2(0, 1)]);
+const roofGeometry = new THREE.ExtrudeGeometry(roofShape, { depth: 4.4, bevelEnabled: false });
+roofGeometry.translate(0, 0, -2.2);
+solidPart(cabin, roofGeometry, toonMaterial(0x5a3a3a), 0, 2.5, 0);
+const cabinWindow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffb25c, fog: false }));
+cabinWindow.position.set(0, 1.4, 2.02);
+cabin.add(cabinWindow);
+
+// 2 rows of 14 pines, each pine is 5 stacked cones on a trunk
+const pineLayerCount = 5;
+const pineCount = 28;
+function seededRandom(seed) {
+  const value = Math.sin(seed * 12.9898) * 43758.5453;
+  return value - Math.floor(value);
+}
+const pines = [];
+for (let row = 0; row < 2; row++) {
+  for (let index = 0; index < 14; index++) {
+    // left group and right group, the middle stays open for the hills and sun
+    const sideIndex = index % 7;
+    const sideSign = index < 7 ? -1 : 1;
+    const seed = row * 14 + index + 1;
+    pines.push({
+      x: sideSign * (4.5 + sideIndex * 2.6 + row * 1.3 + seededRandom(seed) * 1.2),
+      z: -25 - row * 3 - seededRandom(seed + 50) * 1.5,
+      height: 8 + seededRandom(seed + 100) * 4,
+      widthScale: 0.85 + seededRandom(seed + 150) * 0.4,
+      swayPhase: seededRandom(seed + 200) * 6.28,
+      color: new THREE.Color([0x1f3a2a, 0x2a4a35, 0x6a6a3a, 0x3a3048][Math.floor(seededRandom(seed + 250) * 4)])
+    });
+  }
+}
+// unit cone with its base at y = 0
+const unitConeGeometry = new THREE.ConeGeometry(1, 1, 7);
+unitConeGeometry.translate(0, 0.5, 0);
+const pineLayers = [];
+for (let layer = 0; layer < pineLayerCount; layer++) {
+  const layerMesh = new THREE.InstancedMesh(unitConeGeometry, toonMaterial(0xffffff), pineCount);
+  pines.forEach((pine, pineNumber) => layerMesh.setColorAt(pineNumber, pine.color));
+  scene.add(layerMesh);
+  pineLayers.push(layerMesh);
+}
+const trunkGeometry = new THREE.CylinderGeometry(0.12, 0.18, 1, 6);
+trunkGeometry.translate(0, 0.5, 0);
+const trunkLayer = new THREE.InstancedMesh(trunkGeometry, toonMaterial(0x4a3028), pineCount);
+scene.add(trunkLayer);
+
+// places every pine, leaning 1 degree back and forth around its base
+const swayBaseMatrix = new THREE.Matrix4();
+const swayLeanMatrix = new THREE.Matrix4();
+const swayLocalMatrix = new THREE.Matrix4();
+function updatePines(seconds) {
+  pines.forEach((pine, pineNumber) => {
+    const leanAngle = THREE.MathUtils.degToRad(1) * Math.sin(seconds * 0.8 + pine.swayPhase);
+    swayBaseMatrix.makeTranslation(pine.x, 0.3, pine.z);
+    swayLeanMatrix.makeRotationZ(leanAngle);
+    swayBaseMatrix.multiply(swayLeanMatrix);
+    // trunk
+    swayLocalMatrix.makeScale(1, pine.height * 0.2, 1);
+    trunkLayer.setMatrixAt(pineNumber, swayBaseMatrix.clone().multiply(swayLocalMatrix));
+    // 5 stacked cones, each one smaller than the one below
+    for (let layer = 0; layer < pineLayerCount; layer++) {
+      const coneRadius = pine.height * 0.16 * pine.widthScale * (1 - layer * 0.17);
+      const coneHeight = pine.height * 0.34;
+      const coneBaseY = pine.height * (0.12 + layer * 0.17);
+      const coneMatrix = new THREE.Matrix4().makeTranslation(0, coneBaseY, 0).multiply(new THREE.Matrix4().makeScale(coneRadius, coneHeight, coneRadius));
+      pineLayers[layer].setMatrixAt(pineNumber, swayBaseMatrix.clone().multiply(coneMatrix));
+    }
+  });
+  pineLayers.forEach(layerMesh => { layerMesh.instanceMatrix.needsUpdate = true; });
+  trunkLayer.instanceMatrix.needsUpdate = true;
+}
+updatePines(0);
+
+// ---------- wood texture with grain, stains and cracks ----------
+const woodCanvas = document.createElement('canvas');
+woodCanvas.width = 256;
+woodCanvas.height = 256;
+const woodContext = woodCanvas.getContext('2d');
+woodContext.fillStyle = '#7a5a3e';
+woodContext.fillRect(0, 0, 256, 256);
+// grain lines
+for (let line = 0; line < 60; line++) {
+  const lineX = seededRandom(line + 1) * 256;
+  woodContext.strokeStyle = line % 2 === 0 ? 'rgba(40,25,15,0.35)' : 'rgba(190,140,95,0.3)';
+  woodContext.lineWidth = 1 + seededRandom(line + 70) * 2;
+  woodContext.beginPath();
+  woodContext.moveTo(lineX, 0);
+  woodContext.bezierCurveTo(lineX + 10, 80, lineX - 10, 170, lineX + 4, 256);
+  woodContext.stroke();
+}
+// dark stains
+for (let stain = 0; stain < 4; stain++) {
+  woodContext.fillStyle = 'rgba(30,18,10,0.3)';
+  woodContext.beginPath();
+  woodContext.ellipse(seededRandom(stain + 300) * 256, seededRandom(stain + 310) * 256, 26, 14, 0.5, 0, Math.PI * 2);
+  woodContext.fill();
+}
+// cracks
+woodContext.strokeStyle = 'rgba(15,8,4,0.8)';
+woodContext.lineWidth = 1.5;
+for (let crack = 0; crack < 3; crack++) {
+  const crackX = 40 + crack * 80;
+  woodContext.beginPath();
+  woodContext.moveTo(crackX, 20 + crack * 40);
+  woodContext.lineTo(crackX + 6, 60 + crack * 40);
+  woodContext.lineTo(crackX - 4, 100 + crack * 40);
+  woodContext.stroke();
+}
+const woodTexture = new THREE.CanvasTexture(woodCanvas);
+woodTexture.colorSpace = THREE.SRGBColorSpace;
+const woodMaterial = toonMaterial(0xffffff, { map: woodTexture, bumpMap: woodTexture, bumpScale: 1 });
+const darkWoodMaterial = toonMaterial(0xc9b4a0, { map: woodTexture, bumpMap: woodTexture, bumpScale: 1 });
+
+// ---------- dock: 12 planks running into -Z, top at y = 0.5 ----------
+const dock = new THREE.Group();
+scene.add(dock);
+const plankShape = new THREE.Shape([new THREE.Vector2(-0.8, -0.235), new THREE.Vector2(0.8, -0.235), new THREE.Vector2(0.8, 0.235), new THREE.Vector2(-0.8, 0.235)]);
+const plankGeometry = new THREE.ExtrudeGeometry(plankShape, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 1 });
+plankGeometry.rotateX(-Math.PI / 2);
+for (let plankNumber = 0; plankNumber < 12; plankNumber++) {
+  const plankCenterZ = 5.5 - 0.25 - plankNumber * 0.5;
+  solidPart(dock, plankGeometry, plankNumber % 2 === 0 ? woodMaterial : darkWoodMaterial, 0, 0.46, plankCenterZ);
+}
+// two beams under the planks and four pilings into the water
+for (const beamX of [-0.6, 0.6]) solidPart(dock, new THREE.BoxGeometry(0.1, 0.12, 6), darkWoodMaterial, beamX, 0.4, 2.5);
+for (const pilingX of [-0.7, 0.7]) {
+  for (const pilingZ of [4.8, 1.8, -0.2]) solidPart(dock, new THREE.CylinderGeometry(0.06, 0.06, 1.6, 10), woodMaterial, pilingX, -0.3, pilingZ);
+}
+// short stump near the edge
+solidPart(dock, new THREE.CylinderGeometry(0.1, 0.1, 0.2, 16), woodMaterial, -0.62, 0.6, 1.2);
+
+// ---------- post with a rounded top ----------
+const postShape = new THREE.Shape([new THREE.Vector2(-0.06, -0.06), new THREE.Vector2(0.06, -0.06), new THREE.Vector2(0.06, 0.06), new THREE.Vector2(-0.06, 0.06)]);
+const postGeometry = new THREE.ExtrudeGeometry(postShape, { depth: 1.08, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 1 });
+postGeometry.rotateX(-Math.PI / 2);
+solidPart(scene, postGeometry, woodMaterial, 0, 0.51, 0.5);
+const postTopGeometry = new THREE.SphereGeometry(0.07, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+postTopGeometry.scale(1, 0.3, 1);
+solidPart(scene, postTopGeometry, woodMaterial, 0, 1.59, 0.5);
+
+// ---------- helmet on the post, facing +Z ----------
+const helmet = new THREE.Group();
+helmet.position.set(0, 1.6, 0.5);
+scene.add(helmet);
+
+// red paint with a few scratches
+const paintCanvas = document.createElement('canvas');
+paintCanvas.width = 128;
+paintCanvas.height = 128;
+const paintContext = paintCanvas.getContext('2d');
+paintContext.fillStyle = '#a3201f';
+paintContext.fillRect(0, 0, 128, 128);
+paintContext.strokeStyle = 'rgba(255,220,200,0.6)';
+paintContext.lineWidth = 1;
+for (let scratch = 0; scratch < 10; scratch++) {
+  const scratchX = seededRandom(scratch + 400) * 128;
+  const scratchY = seededRandom(scratch + 410) * 128;
+  paintContext.beginPath();
+  paintContext.moveTo(scratchX, scratchY);
+  paintContext.lineTo(scratchX + 18, scratchY + 6);
+  paintContext.stroke();
+}
+const paintTexture = new THREE.CanvasTexture(paintCanvas);
+paintTexture.colorSpace = THREE.SRGBColorSpace;
+const redPaintMaterial = toonMaterial(0xffffff, { map: paintTexture, side: THREE.DoubleSide });
+const goldMaterial = toonMaterial(0xd9a441);
+const darkInsideMaterial = toonMaterial(0x3a1418);
+const slitBlackMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 });
+
+// the shell is stretched in z so the helmet is 0.24 m deep
+const shell = new THREE.Group();
+shell.scale.set(1, 1, 1.2);
+helmet.add(shell);
+// body: open cylinder, dome: deformed high segment sphere with a few dents
+solidPart(shell, new THREE.CylinderGeometry(0.1, 0.095, 0.15, 40, 1, true), redPaintMaterial, 0, 0.075, 0);
+const domeGeometry = new THREE.SphereGeometry(0.1, 64, 48, 0, Math.PI * 2, 0, Math.PI / 2);
+const dentCenters = [new THREE.Vector3(0.05, 0.08, 0.04), new THREE.Vector3(-0.06, 0.06, -0.03)];
+const domePositions = domeGeometry.attributes.position;
+for (let vertexNumber = 0; vertexNumber < domePositions.count; vertexNumber++) {
+  const vertex = new THREE.Vector3().fromBufferAttribute(domePositions, vertexNumber);
+  // slight lumpy shape
+  let pushAmount = 1 + 0.015 * Math.sin(vertex.x * 60) * Math.sin(vertex.z * 50);
+  // dents
+  for (const dentCenter of dentCenters) pushAmount -= 0.08 * Math.exp(-vertex.distanceToSquared(dentCenter) / 0.0006);
+  vertex.multiplyScalar(pushAmount);
+  domePositions.setXYZ(vertexNumber, vertex.x, vertex.y, vertex.z);
+}
+domeGeometry.computeVertexNormals();
+const dome = solidPart(shell, domeGeometry, redPaintMaterial, 0, 0.15, 0);
+dome.scale.y = 1.28;
+
+// a plate drawn from the front (x, y in meters), then bent to follow the front of the shell
+function bentPlate(points, material, startZ, depth, holes = []) {
+  const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
+  for (const holePoints of holes) shape.holes.push(new THREE.Path(holePoints.map(([x, y]) => new THREE.Vector2(x, y))));
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: depth, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 1 });
+  const positions = geometry.attributes.position;
+  for (let vertexNumber = 0; vertexNumber < positions.count; vertexNumber++) {
+    const x = positions.getX(vertexNumber);
+    const y = positions.getY(vertexNumber);
+    // how wide the dome is at this height
+    const heightShrink = y > 0.15 ? Math.sqrt(Math.max(0.01, 1 - Math.pow((y - 0.15) / 0.128, 2))) : 1;
+    const shellFrontZ = 0.12 * heightShrink * Math.sqrt(Math.max(0, 1 - Math.pow(x / (0.1 * heightShrink), 2)));
+    positions.setZ(vertexNumber, positions.getZ(vertexNumber) + startZ + shellFrontZ);
+  }
+  geometry.computeVertexNormals();
+  return solidPart(helmet, geometry, material, 0, 0, 0);
+}
+const faceOutline = [[-0.07, 0.23], [0.07, 0.23], [0.08, 0.1], [0.055, 0.02], [-0.055, 0.02], [-0.08, 0.1]];
+const faceOpening = [[-0.062, 0.205], [0.062, 0.205], [0.058, 0.12], [0.042, 0.05], [0.018, 0.035], [-0.018, 0.035], [-0.042, 0.05], [-0.058, 0.12]];
+// dark backing, gold face frame with the opening, gold nose bar
+bentPlate(faceOpening, darkInsideMaterial, 0.004, 0.004);
+bentPlate(faceOutline, goldMaterial, 0.01, 0.012, [faceOpening]);
+bentPlate([[-0.011, 0.21], [0.011, 0.21], [0.011, 0.09], [-0.011, 0.09]], goldMaterial, 0.012, 0.012);
+// 2 dark eye slits (0.06 m by 0.015 m) and a mouth slit line
+for (const eyeSide of [-1, 1]) bentPlate([[eyeSide * 0.04 - 0.03, 0.18], [eyeSide * 0.04 + 0.03, 0.18], [eyeSide * 0.04 + 0.03, 0.165], [eyeSide * 0.04 - 0.03, 0.165]], slitBlackMaterial, 0.008, 0.001);
+bentPlate([[-0.03, 0.072], [0.03, 0.072], [0.03, 0.064], [-0.03, 0.064]], slitBlackMaterial, 0.008, 0.001);
+
+// gold trim: crest strip over the top, brow band and round ear plates
+const crestStrip = solidPart(shell, new THREE.TorusGeometry(0.103, 0.007, 8, 40, Math.PI), goldMaterial, 0, 0.15, 0);
+crestStrip.rotation.y = Math.PI / 2;
+crestStrip.scale.y = 1.28;
+const browBand = solidPart(shell, new THREE.TorusGeometry(0.1, 0.008, 8, 48), goldMaterial, 0, 0.2, 0);
+browBand.rotation.x = Math.PI / 2;
+browBand.scale.set(1, 1, 1);
+for (const earSide of [-1, 1]) {
+  solidPart(helmet, new THREE.CylinderGeometry(0.03, 0.03, 0.014, 20), goldMaterial, earSide * 0.103, 0.13, 0).rotation.z = Math.PI / 2;
+  solidPart(helmet, new THREE.BoxGeometry(0.012, 0.1, 0.07), goldMaterial, earSide * 0.098, 0.1, 0.045);
+}
+
+// ---------- glowing blue ring on the water ----------
+const ringMaterial = new THREE.MeshBasicMaterial({ color: 0xbfeaff, fog: false });
+const ring = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.03, 12, 64), ringMaterial);
+ring.rotation.x = Math.PI / 2;
+scene.add(ring);
+const ringGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture, color: 0x3fa8ff, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+ringGlow.position.set(0, 0.1, -2.2);
+scene.add(ringGlow);
+const ringLight = new THREE.PointLight(0x4db8ff, 1.2, 8, 1);
+ringLight.position.set(0, 0.4, -2.2);
+scene.add(ringLight);
+
+// ---------- mist planes drifting sideways ----------
+const mistPlanes = [];
+for (let mistNumber = 0; mistNumber < 7; mistNumber++) {
+  const mistPlane = new THREE.Mesh(new THREE.PlaneGeometry(16, 1.6), new THREE.MeshBasicMaterial({ map: dotTexture, color: 0xfff0e0, transparent: true, opacity: 0.45, depthWrite: false, fog: false }));
+  mistPlane.position.set(0, 0.7 + seededRandom(mistNumber + 500) * 0.8, -8 - mistNumber * 3);
+  mistPlane.userData.startX = -24 + mistNumber * 8;
+  scene.add(mistPlane);
+  mistPlanes.push(mistPlane);
+}
+
+// ---------- gold sky ribbons: 1 trunk splitting into 3 branches ----------
+const ribbonStartPoint = new THREE.Vector3(0, 14, -30);
+const trunkCurve = new THREE.CatmullRomCurve3([ribbonStartPoint, new THREE.Vector3(0.8, 16, -30), new THREE.Vector3(-0.6, 18.2, -30), new THREE.Vector3(0, 20, -30)]);
+const branchCurves = [
+  new THREE.CatmullRomCurve3([new THREE.Vector3(0, 20, -30), new THREE.Vector3(-3, 24, -31), new THREE.Vector3(-7, 28, -32), new THREE.Vector3(-9, 31, -33)]),
+  new THREE.CatmullRomCurve3([new THREE.Vector3(0, 20, -30), new THREE.Vector3(-0.5, 24, -30), new THREE.Vector3(0.8, 28, -30), new THREE.Vector3(0, 32, -30)]),
+  new THREE.CatmullRomCurve3([new THREE.Vector3(0, 20, -30), new THREE.Vector3(3.5, 24, -29), new THREE.Vector3(8, 27.5, -28), new THREE.Vector3(12, 29, -27)])
+];
+const ribbonTubularSegments = 64;
+const ribbonRadialSegments = 8;
+const ribbons = [];
+// a thin bright tube plus a wider faint tube for glow
+function makeRibbon(curve, growStartSeconds, growDurationSeconds) {
+  for (const [radius, baseOpacity] of [[0.08, 0.9], [0.35, 0.18]]) {
+    const material = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: baseOpacity, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, ribbonTubularSegments, radius, ribbonRadialSegments, false), material);
+    scene.add(mesh);
+    ribbons.push({ mesh, material, baseOpacity, growStartSeconds, growDurationSeconds });
+  }
+}
+makeRibbon(trunkCurve, 0, 0.01);
+makeRibbon(branchCurves[0], 0, 3.6);
+makeRibbon(branchCurves[1], 2.6, 3.6);
+makeRibbon(branchCurves[2], 5.2, 3.6);
+
+// ---------- camera path: close on the helmet, pull back, rise and arc ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(0.1, 1.65, 1.6), new THREE.Vector3(0.8, 1.9, 3.2), new THREE.Vector3(1.5, 3.0, 6.5)]);
+// the last look point is raised so the sky ribbons fit in the portrait frame
+const cameraLookCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 1.6, 0.5), new THREE.Vector3(0, 1.5, -1), new THREE.Vector3(0, 7, -8)]);
+
+// ---------- keep the picture 9:16 and as big as the window allows ----------
+function resizeToFit() {
+  const width = Math.floor(Math.min(window.innerWidth, window.innerHeight * 9 / 16));
+  renderer.setSize(width, Math.floor(width * 16 / 9));
+}
+window.addEventListener('resize', resizeToFit);
+resizeToFit();
+
+// ---------- animation, one clock ----------
+const startTime = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const seconds = Math.min((performance.now() - startTime) / 1000, DURATION_SECONDS);
+  const easedProgress = THREE.MathUtils.smootherstep(seconds / DURATION_SECONDS, 0, 1);
+
+  // camera
+  camera.position.copy(cameraPositionCurve.getPoint(easedProgress));
+  camera.lookAt(cameraLookCurve.getPoint(easedProgress));
+
+  // ring pulses 0.9 to 1.3 at 0.4 Hz and bobs 0.03 m
+  const pulse = 1.1 + 0.2 * Math.sin(seconds * Math.PI * 2 * 0.4);
+  const bobHeight = 0.05 + 0.03 * Math.sin(seconds * Math.PI * 2 * 0.4);
+  ring.position.set(0, bobHeight, -2.2);
+  ringMaterial.color.setHex(0xbfeaff).multiplyScalar(pulse);
+  ringGlow.scale.setScalar(0.6 * pulse);
+  ringLight.intensity = pulse * 4;
+
+  // mist drifts at 0.2 m/s and wraps around
+  for (const mistPlane of mistPlanes) mistPlane.position.x = ((mistPlane.userData.startX + 0.2 * seconds + 30) % 60) - 30;
+
+  // ribbons grow from 1 branch to 3, and brighten when the focus moves to them at 6 s
+  const ribbonFocus = 0.45 + 0.55 * THREE.MathUtils.smoothstep(seconds, 5, 7);
+  for (const ribbon of ribbons) {
+    const grown = THREE.MathUtils.clamp((seconds - ribbon.growStartSeconds) / ribbon.growDurationSeconds, 0, 1);
+    ribbon.mesh.geometry.setDrawRange(0, Math.floor(grown * ribbonTubularSegments) * ribbonRadialSegments * 6);
+    ribbon.material.opacity = ribbon.baseOpacity * ribbonFocus;
+  }
+
+  // lake ripples and pine sway
+  lakeMaterial.uniforms.time.value = seconds;
+  updatePines(seconds);
+
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

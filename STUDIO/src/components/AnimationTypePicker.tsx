@@ -77,7 +77,10 @@ export default function AnimationTypePicker({ docName, orientation, scenes, anim
         </div>
         <div className="viewer-side">
           <h3>Scene {currentScene.sceneNumber} ({currentSceneIndex + 1} / {scenes.length})</h3>
+          <h4>Script</h4>
           <p className="script-text">{currentScene.scriptText}</p>
+          <h4>Three.js prompt</h4>
+          <p className="threejs-prompt-text">{currentScene.threejsPrompt || "No three.js prompt for this scene"}</p>
           {animatorChoices.map((animatorChoice) => (
             <button key={animatorChoice.animatorKey} disabled={animatorChoice.animatorKey === "threejs" && !currentScene.hasThreejsPrompt} className={picksBySceneNumber[currentScene.sceneNumber] === animatorChoice.animatorKey ? "choice picked" : "choice"} onClick={() => pickAnimator(animatorChoice.animatorKey)}>
               {animatorChoice.label}

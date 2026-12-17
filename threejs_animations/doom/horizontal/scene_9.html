@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Apartment at night</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// ---------- constants ----------
+const VIDEO_DURATION_SECONDS = 10.4;     // the real length of the clip
+const SCRIPT_DURATION_SECONDS = 12;      // the timings in the brief are written for 12 s, we stretch them to fit
+const ASPECT_RATIO = 16 / 9;
+const SKY_COLOR = 0x0a1020;
+const FOG_COLOR = 0x0a0c14;
+
+// ---------- renderer ----------
+RectAreaLightUniformsLib.init();
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY_COLOR);
+scene.fog = new THREE.FogExp2(FOG_COLOR, 0.02);
+
+// 35 mm lens on a full frame sensor = about 37.8 degrees vertical field of view
+const camera = new THREE.PerspectiveCamera(37.8, ASPECT_RATIO, 0.05, 100);
+
+// ---------- small helpers ----------
+// makes a canvas of the given size and returns the canvas and its 2d context
+function makeCanvas(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return { canvas, context: canvas.getContext('2d') };
+}
+
+// turns a canvas into a repeating texture
+function makeTextureFromCanvas(canvas, isColorImage = true) {
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  if (isColorImage) texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function randomBetween(minimum, maximum) {
+  return minimum + Math.random() * (maximum - minimum);
+}
+
+function smoothstepValue(edgeStart, edgeEnd, value) {
+  const clamped = Math.min(Math.max((value - edgeStart) / (edgeEnd - edgeStart), 0), 1);
+  return clamped * clamped * (3 - 2 * clamped);
+}
+
+// a cylinder that goes from startPoint to endPoint (used for legs, arms, chair parts)
+function makeTube(startPoint, endPoint, radiusAtStart, radiusAtEnd, material) {
+  const direction = new THREE.Vector3().subVectors(endPoint, startPoint);
+  const length = direction.length();
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radiusAtEnd, radiusAtStart, length, 16), material);
+  mesh.position.copy(startPoint).addScaledVector(direction, 0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+  return mesh;
+}
+
+// a smooth ball used to hide the seam between two tubes (knee, elbow, shoulder)
+function makeJoint(position, radius, material) {
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12), material);
+  mesh.position.copy(position);
+  return mesh;
+}
+
+// ---------- procedural textures ----------
+// worn oak floor: planks, grain and scratches
+function makeFloorTexture() {
+  const { canvas, context } = makeCanvas(1024, 1024);
+  const plankCount = 12;
+  const plankWidth = 1024 / plankCount;
+  for (let plankIndex = 0; plankIndex < plankCount; plankIndex++) {
+    const shade = randomBetween(-12, 12);
+    context.fillStyle = `rgb(${90 + shade}, ${63 + shade}, ${40 + shade})`;
+    context.fillRect(plankIndex * plankWidth, 0, plankWidth, 1024);
+    // wood grain lines
+    for (let grainIndex = 0; grainIndex < 25; grainIndex++) {
+      context.strokeStyle = 'rgba(40,25,12,0.18)';
+      context.lineWidth = 1;
+      const grainX = plankIndex * plankWidth + randomBetween(0, plankWidth);
+      context.beginPath();
+      context.moveTo(grainX, 0);
+      context.lineTo(grainX + randomBetween(-4, 4), 1024);
+      context.stroke();
+    }
+    // dark gap between planks
+    context.fillStyle = 'rgba(15,8,4,0.9)';
+    context.fillRect(plankIndex * plankWidth, 0, 2, 1024);
+  }
+  // scratches
+  for (let scratchIndex = 0; scratchIndex < 90; scratchIndex++) {
+    context.strokeStyle = 'rgba(210,180,140,0.22)';
+    context.lineWidth = 1;
+    const scratchX = randomBetween(0, 1024);
+    const scratchY = randomBetween(0, 1024);
+    context.beginPath();
+    context.moveTo(scratchX, scratchY);
+    context.lineTo(scratchX + randomBetween(-60, 60), scratchY + randomBetween(-60, 60));
+    context.stroke();
+  }
+  return makeTextureFromCanvas(canvas);
+}
+
+// soft blotchy stains, used as colour and as bump on the walls
+function makeStainTexture() {
+  const { canvas, context } = makeCanvas(512, 512);
+  context.fillStyle = '#c8c8c8';
+  context.fillRect(0, 0, 512, 512);
+  for (let stainIndex = 0; stainIndex < 60; stainIndex++) {
+    const stainX = randomBetween(0, 512);
+    const stainY = randomBetween(0, 512);
+    const stainRadius = randomBetween(20, 90);
+    const gradient = context.createRadialGradient(stainX, stainY, 0, stainX, stainY, stainRadius);
+    gradient.addColorStop(0, 'rgba(60,55,50,0.25)');
+    gradient.addColorStop(1, 'rgba(60,55,50,0)');
+    context.fillStyle = gradient;
+    context.fillRect(stainX - stainRadius, stainY - stainRadius, stainRadius * 2, stainRadius * 2);
+  }
+  return makeTextureFromCanvas(canvas);
+}
+
+// tiny noise used as fleece bump
+function makeFleeceTexture() {
+  const { canvas, context } = makeCanvas(128, 128);
+  for (let pixelIndex = 0; pixelIndex < 5000; pixelIndex++) {
+    const grey = Math.floor(randomBetween(80, 220));
+    context.fillStyle = `rgb(${grey},${grey},${grey})`;
+    context.fillRect(randomBetween(0, 128), randomBetween(0, 128), 2, 2);
+  }
+  const texture = makeTextureFromCanvas(canvas, false);
+  texture.repeat.set(6, 6);
+  return texture;
+}
+
+// blurred framed photo: three abstract figures, no faces
+function makePhotoTexture() {
+  const { canvas, context } = makeCanvas(150, 200);
+  const background = context.createLinearGradient(0, 0, 0, 200);
+  background.addColorStop(0, '#8a7a66');
+  background.addColorStop(1, '#4a4038');
+  context.fillStyle = background;
+  context.fillRect(0, 0, 150, 200);
+  const figureColors = ['rgba(120,40,40,0.8)', 'rgba(50,70,120,0.8)', 'rgba(150,130,90,0.8)'];
+  for (let figureIndex = 0; figureIndex < 3; figureIndex++) {
+    const figureX = 30 + figureIndex * 45;
+    // soft body
+    const bodyGradient = context.createRadialGradient(figureX, 135, 0, figureX, 135, 45);
+    bodyGradient.addColorStop(0, figureColors[figureIndex]);
+    bodyGradient.addColorStop(1, 'rgba(0,0,0,0)');
+    context.fillStyle = bodyGradient;
+    context.fillRect(0, 60, 150, 140);
+    // soft head blob
+    const headGradient = context.createRadialGradient(figureX, 85, 0, figureX, 85, 20);
+    headGradient.addColorStop(0, 'rgba(190,150,120,0.9)');
+    headGradient.addColorStop(1, 'rgba(190,150,120,0)');
+    context.fillStyle = headGradient;
+    context.fillRect(figureX - 25, 60, 50, 50);
+  }
+  return makeTextureFromCanvas(canvas);
+}
+
+// rain streaks with a droplet head, drawn three times so the texture wraps seamlessly
+function makeRainStreakTexture() {
+  const textureHeight = 750;
+  const { canvas, context } = makeCanvas(1100, textureHeight);
+  for (let streakIndex = 0; streakIndex < 200; streakIndex++) {
+    const streakX = randomBetween(0, 1100);
+    const streakY = randomBetween(0, textureHeight);
+    const streakLength = randomBetween(40, 160);
+    const streakWidth = randomBetween(1.5, 3);
+    for (const wrapOffset of [-textureHeight, 0, textureHeight]) {
+      const topY = streakY + wrapOffset - streakLength;
+      const bottomY = streakY + wrapOffset;
+      const gradient = context.createLinearGradient(0, topY, 0, bottomY);
+      gradient.addColorStop(0, 'rgba(190,210,255,0)');
+      gradient.addColorStop(1, 'rgba(190,210,255,0.45)');
+      context.strokeStyle = gradient;
+      context.lineWidth = streakWidth;
+      context.beginPath();
+      context.moveTo(streakX, topY);
+      context.lineTo(streakX, bottomY);
+      context.stroke();
+      context.fillStyle = 'rgba(210,225,255,0.6)';
+      context.beginPath();
+      context.arc(streakX, bottomY, streakWidth * 1.4, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+  return makeTextureFromCanvas(canvas);
+}
+
+// wobbly dark vertical bands: the rain shadow pattern that falls on the wall and floor
+function makeRainShadowTexture() {
+  const textureSize = 512;
+  const { canvas, context } = makeCanvas(textureSize, textureSize);
+  for (let bandIndex = 0; bandIndex < 45; bandIndex++) {
+    const bandX = randomBetween(0, textureSize);
+    const wobbleAmount = randomBetween(2, 8);
+    const wobbleCycles = Math.floor(randomBetween(1, 4)); // whole cycles so the texture wraps
+    context.strokeStyle = `rgba(0,0,0,${randomBetween(0.2, 0.6)})`;
+    context.lineWidth = randomBetween(4, 16);
+    context.beginPath();
+    for (let y = 0; y <= textureSize; y += 8) {
+      const wobbleX = bandX + Math.sin((y / textureSize) * Math.PI * 2 * wobbleCycles) * wobbleAmount;
+      if (y === 0) context.moveTo(wobbleX, y);
+      else context.lineTo(wobbleX, y);
+    }
+    context.stroke();
+  }
+  return makeTextureFromCanvas(canvas);
+}
+
+// ---------- room ----------
+const stainTexture = makeStainTexture();
+stainTexture.repeat.set(0.25, 0.25);
+const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x6a6660, roughness: 0.9, map: stainTexture, bumpMap: stainTexture, bumpScale: 2 });
+
+const floorTexture = makeFloorTexture();
+const floorMaterial = new THREE.MeshStandardMaterial({ map: floorTexture, roughness: 0.55 });
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(4, 5), floorMaterial);
+floorMesh.rotation.x = -Math.PI / 2;
+scene.add(floorMesh);
+
+const ceilingMesh = new THREE.Mesh(new THREE.PlaneGeometry(4, 5), wallMaterial);
+ceilingMesh.rotation.x = Math.PI / 2;
+ceilingMesh.position.y = 2.6;
+scene.add(ceilingMesh);
+
+const leftWallMesh = new THREE.Mesh(new THREE.PlaneGeometry(5, 2.6), wallMaterial);
+leftWallMesh.rotation.y = Math.PI / 2;
+leftWallMesh.position.set(-2, 1.3, 0);
+scene.add(leftWallMesh);
+
+const rightWallMesh = new THREE.Mesh(new THREE.PlaneGeometry(5, 2.6), wallMaterial);
+rightWallMesh.rotation.y = -Math.PI / 2;
+rightWallMesh.position.set(2, 1.3, 0);
+scene.add(rightWallMesh);
+
+// back wall: 4 m x 2.6 m with a 2.2 m x 1.5 m window hole, sill at y = 0.9
+const backWallShape = new THREE.Shape();
+backWallShape.moveTo(-2, 0);
+backWallShape.lineTo(2, 0);
+backWallShape.lineTo(2, 2.6);
+backWallShape.lineTo(-2, 2.6);
+backWallShape.closePath();
+const windowHole = new THREE.Path();
+windowHole.moveTo(-1.1, 0.9);
+windowHole.lineTo(1.1, 0.9);
+windowHole.lineTo(1.1, 2.4);
+windowHole.lineTo(-1.1, 2.4);
+windowHole.closePath();
+backWallShape.holes.push(windowHole);
+
+const backWallMesh = new THREE.Mesh(new THREE.ExtrudeGeometry(backWallShape, { depth: 0.12, bevelEnabled: false }), wallMaterial);
+backWallMesh.position.z = -2.62;
+scene.add(backWallMesh);
+
+// window frame: beveled extruded ring
+const frameShape = new THREE.Shape();
+frameShape.moveTo(-1.16, -0.81);
+frameShape.lineTo(1.16, -0.81);
+frameShape.lineTo(1.16, 0.81);
+frameShape.lineTo(-1.16, 0.81);
+frameShape.closePath();
+const frameHole = new THREE.Path();
+frameHole.moveTo(-1.1, -0.75);
+frameHole.lineTo(1.1, -0.75);
+frameHole.lineTo(1.1, 0.75);
+frameHole.lineTo(-1.1, 0.75);
+frameHole.closePath();
+frameShape.holes.push(frameHole);
+const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x3a342e, roughness: 0.6 });
+const frameMesh = new THREE.Mesh(new THREE.ExtrudeGeometry(frameShape, { depth: 0.08, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 2 }), frameMaterial);
+frameMesh.position.set(0, 1.65, -2.58);
+scene.add(frameMesh);
+
+// two vertical mullions of 0.04 m
+for (const mullionX of [-0.367, 0.367]) {
+  const mullionMesh = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.5, 0.05), frameMaterial);
+  mullionMesh.position.set(mullionX, 1.65, -2.54);
+  scene.add(mullionMesh);
+}
+
+// window sill
+const sillMesh = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.04, 0.25), frameMaterial);
+sillMesh.position.set(0, 0.88, -2.38);
+scene.add(sillMesh);
+
+// glass: physical transmission, with a sheet of rain streaks sliding down in front of it
+const glassMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.2, 1.5),
+  new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.05, metalness: 0, transmission: 0.9, thickness: 0.02 })
+);
+glassMesh.position.set(0, 1.65, -2.55);
+scene.add(glassMesh);
+
+const rainStreakTexture = makeRainStreakTexture();
+const rainStreakMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.2, 1.5),
+  new THREE.MeshBasicMaterial({ map: rainStreakTexture, transparent: true, depthWrite: false })
+);
+rainStreakMesh.position.set(0, 1.65, -2.53);
+scene.add(rainStreakMesh);
+
+// ---------- rain shadow gobo (dark moving pattern on wall and floor) ----------
+const rainShadowTexture = makeRainShadowTexture();
+const rainShadowMaterial = new THREE.MeshBasicMaterial({
+  color: 0x000000, map: rainShadowTexture, transparent: true, opacity: 0.55, depthWrite: false,
+  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+});
+// same outline as the back wall so the window stays clear; uvs are normalised to 0..1
+const rainShadowWallGeometry = new THREE.ShapeGeometry(backWallShape);
+const shadowPositions = rainShadowWallGeometry.attributes.position;
+const shadowUvs = rainShadowWallGeometry.attributes.uv;
+for (let vertexIndex = 0; vertexIndex < shadowPositions.count; vertexIndex++) {
+  shadowUvs.setXY(vertexIndex, (shadowPositions.getX(vertexIndex) + 2) / 4, shadowPositions.getY(vertexIndex) / 2.6);
+}
+const rainShadowWallMesh = new THREE.Mesh(rainShadowWallGeometry, rainShadowMaterial);
+rainShadowWallMesh.position.z = -2.497;
+scene.add(rainShadowWallMesh);
+
+const rainShadowFloorMesh = new THREE.Mesh(new THREE.PlaneGeometry(4, 3), rainShadowMaterial);
+rainShadowFloorMesh.rotation.x = -Math.PI / 2;
+rainShadowFloorMesh.position.set(0, 0.004, -1.0);
+scene.add(rainShadowFloorMesh);
+
+// ---------- outside: city backdrop, bridge, light discs ----------
+// the backdrop is one canvas redrawn every frame so the light discs can fade out (opaque, so glass transmission can see it)
+const BACKDROP_CANVAS_WIDTH = 1024;
+const BACKDROP_CANVAS_HEIGHT = 320;
+const BACKDROP_WIDTH_METERS = 64;
+const BACKDROP_HEIGHT_METERS = 20;
+const BACKDROP_CENTER_Y = 4;
+const PIXELS_PER_METER = BACKDROP_CANVAS_WIDTH / BACKDROP_WIDTH_METERS;
+
+// draw the city skyline once into a still canvas
+const skylineCanvas = makeCanvas(BACKDROP_CANVAS_WIDTH, BACKDROP_CANVAS_HEIGHT);
+{
+  const context = skylineCanvas.context;
+  const skyGradient = context.createLinearGradient(0, 0, 0, BACKDROP_CANVAS_HEIGHT);
+  skyGradient.addColorStop(0, '#0a1020');
+  skyGradient.addColorStop(0.7, '#1a2038');
+  skyGradient.addColorStop(1, '#10141f');
+  context.fillStyle = skyGradient;
+  context.fillRect(0, 0, BACKDROP_CANVAS_WIDTH, BACKDROP_CANVAS_HEIGHT);
+  // two layers of buildings: far (lighter) then near (darker)
+  const layerColors = ['#0c1222', '#05080f'];
+  const layerMaxHeights = [150, 110];
+  for (let layerIndex = 0; layerIndex < 2; layerIndex++) {
+    let buildingX = 0;
+    while (buildingX < BACKDROP_CANVAS_WIDTH) {
+      const buildingWidth = randomBetween(18, 50);
+      const buildingHeight = randomBetween(40, layerMaxHeights[layerIndex]);
+      const buildingTop = BACKDROP_CANVAS_HEIGHT - buildingHeight;
+      context.fillStyle = layerColors[layerIndex];
+      context.fillRect(buildingX, buildingTop, buildingWidth, buildingHeight);
+      // a few dim lit windows
+      for (let windowIndex = 0; windowIndex < buildingWidth * buildingHeight / 120; windowIndex++) {
+        const isWarm = Math.random() > 0.3;
+        context.fillStyle = isWarm ? 'rgba(255,190,110,0.5)' : 'rgba(170,200,255,0.4)';
+        context.fillRect(buildingX + randomBetween(2, buildingWidth - 4), buildingTop + randomBetween(2, buildingHeight - 4), 2, 3);
+      }
+      buildingX += buildingWidth + randomBetween(0, 6);
+    }
+  }
+}
+
+// 5 light discs: x and y in metres, 3 orange then 2 blue, each with the time (script seconds) when it goes out
+const lightDiscs = [
+  { x: -4.5, y: 3.2, rgb: '255,154,58', goesOutAt: 4.8 },
+  { x: -2.2, y: 1.0, rgb: '58,122,255', goesOutAt: 6.6 },
+  { x: 0.5, y: 4.4, rgb: '255,154,58', goesOutAt: 8.0 },
+  { x: 2.8, y: 0.4, rgb: '58,122,255', goesOutAt: 9.2 },
+  { x: 4.6, y: 2.3, rgb: '255,154,58', goesOutAt: 10.0 }
+];
+
+const backdropCanvas = makeCanvas(BACKDROP_CANVAS_WIDTH, BACKDROP_CANVAS_HEIGHT);
+const backdropTexture = new THREE.CanvasTexture(backdropCanvas.canvas);
+backdropTexture.colorSpace = THREE.SRGBColorSpace;
+const backdropMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(BACKDROP_WIDTH_METERS, BACKDROP_HEIGHT_METERS),
+  new THREE.MeshBasicMaterial({ map: backdropTexture, fog: false })
+);
+backdropMesh.position.set(0, BACKDROP_CENTER_Y, -30);
+scene.add(backdropMesh);
+
+// brightness 0..1 of a disc: steady, flickers just before it dies, then fades to zero
+function getDiscBrightness(disc, scriptTime) {
+  if (scriptTime > disc.goesOutAt) return 1 - smoothstepValue(disc.goesOutAt, disc.goesOutAt + 0.9, scriptTime);
+  const flickerWindowStart = disc.goesOutAt - 0.8;
+  if (scriptTime > flickerWindowStart && scriptTime > 4) {
+    const flickerStep = Math.floor(scriptTime * 10);
+    return (flickerStep * 7 + disc.x * 3) % 3 < 1 ? 0.35 : 1;
+  }
+  return 1;
+}
+
+// redraw the skyline plus the glowing discs (core 0.8 m wide with a soft halo)
+function redrawBackdrop(scriptTime) {
+  const context = backdropCanvas.context;
+  context.globalCompositeOperation = 'source-over';
+  context.drawImage(skylineCanvas.canvas, 0, 0);
+  context.globalCompositeOperation = 'lighter';
+  for (const disc of lightDiscs) {
+    const brightness = getDiscBrightness(disc, scriptTime);
+    if (brightness <= 0) continue;
+    const pixelX = (disc.x + BACKDROP_WIDTH_METERS / 2) * PIXELS_PER_METER;
+    const pixelY = (BACKDROP_CENTER_Y + BACKDROP_HEIGHT_METERS / 2 - disc.y) * PIXELS_PER_METER;
+    const haloRadius = 1.2 * PIXELS_PER_METER;
+    const gradient = context.createRadialGradient(pixelX, pixelY, 0, pixelX, pixelY, haloRadius);
+    gradient.addColorStop(0, `rgba(${disc.rgb},${0.9 * brightness})`);
+    gradient.addColorStop(0.33, `rgba(${disc.rgb},${0.7 * brightness})`);
+    gradient.addColorStop(1, `rgba(${disc.rgb},0)`);
+    context.fillStyle = gradient;
+    context.fillRect(pixelX - haloRadius, pixelY - haloRadius, haloRadius * 2, haloRadius * 2);
+  }
+  backdropTexture.needsUpdate = true;
+}
+
+// distant bridge: bevelled deck 30 m long with piers
+const bridgeMaterial = new THREE.MeshBasicMaterial({ color: 0x090d16, fog: false });
+const bridgeDeckShape = new THREE.Shape();
+bridgeDeckShape.moveTo(-0.6, -0.2);
+bridgeDeckShape.lineTo(0.6, -0.2);
+bridgeDeckShape.lineTo(0.6, 0.2);
+bridgeDeckShape.lineTo(-0.6, 0.2);
+bridgeDeckShape.closePath();
+const bridgeDeckGeometry = new THREE.ExtrudeGeometry(bridgeDeckShape, { depth: 30, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 2 });
+bridgeDeckGeometry.rotateY(Math.PI / 2);
+bridgeDeckGeometry.translate(-15, 0, 0);
+const bridgeDeckMesh = new THREE.Mesh(bridgeDeckGeometry, bridgeMaterial);
+bridgeDeckMesh.position.set(0, 0.6, -26);
+scene.add(bridgeDeckMesh);
+for (const pierX of [-10, -3.3, 3.4, 10]) {
+  const pierMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.3, 4, 12), bridgeMaterial);
+  pierMesh.position.set(pierX, -1.6, -26);
+  scene.add(pierMesh);
+}
+
+// ---------- window sill photo ----------
+const photoGroup = new THREE.Group();
+photoGroup.position.set(-0.3, 0.9, -2.35);
+photoGroup.rotation.x = -0.12; // leans slightly back against the glass
+scene.add(photoGroup);
+const photoFrameShape = new THREE.Shape();
+photoFrameShape.moveTo(-0.075, -0.1);
+photoFrameShape.lineTo(0.075, -0.1);
+photoFrameShape.lineTo(0.075, 0.1);
+photoFrameShape.lineTo(-0.075, 0.1);
+photoFrameShape.closePath();
+const photoFrameMesh = new THREE.Mesh(
+  new THREE.ExtrudeGeometry(photoFrameShape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.015, bevelSegments: 2 }),
+  new THREE.MeshStandardMaterial({ color: 0x2a1c12, roughness: 0.5 })
+);
+photoFrameMesh.position.set(0, 0.1, -0.005);
+photoGroup.add(photoFrameMesh);
+const photoPictureMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.15, 0.2),
+  new THREE.MeshStandardMaterial({ map: makePhotoTexture(), roughness: 0.6 })
+);
+photoPictureMesh.position.set(0, 0.1, 0.0305);
+photoGroup.add(photoPictureMesh);
+
+// ---------- wooden chair at (1.3, 0, -1.2) ----------
+const chairWoodMaterial = new THREE.MeshStandardMaterial({ color: 0x7a5230, roughness: 0.6 });
+const chairGroup = new THREE.Group();
+chairGroup.position.set(1.3, 0, -1.2);
+chairGroup.rotation.y = 0.3;
+scene.add(chairGroup);
+
+// seat 0.45 x 0.45, top at y = 0.45
+const seatMesh = new THREE.Mesh(new RoundedBoxGeometry(0.45, 0.04, 0.45, 3, 0.01), chairWoodMaterial);
+seatMesh.position.y = 0.43;
+chairGroup.add(seatMesh);
+
+// 4 tapered lathed legs (thin at the foot, thicker under the seat)
+const legProfile = [
+  new THREE.Vector2(0.001, 0), new THREE.Vector2(0.012, 0.01), new THREE.Vector2(0.016, 0.1),
+  new THREE.Vector2(0.02, 0.2), new THREE.Vector2(0.026, 0.3), new THREE.Vector2(0.026, 0.41)
+];
+const legGeometry = new THREE.LatheGeometry(legProfile, 16);
+for (const legX of [-0.19, 0.19]) {
+  for (const legZ of [-0.19, 0.19]) {
+    const legMesh = new THREE.Mesh(legGeometry, chairWoodMaterial);
+    legMesh.position.set(legX, 0, legZ);
+    chairGroup.add(legMesh);
+  }
+}
+// back posts rise to 0.9 m
+for (const postX of [-0.19, 0.19]) {
+  const postMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.45, 12), chairWoodMaterial);
+  postMesh.position.set(postX, 0.675, -0.19);
+  chairGroup.add(postMesh);
+}
+// rounded top rail
+const topRailMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.34, 6, 12), chairWoodMaterial);
+topRailMesh.rotation.z = Math.PI / 2;
+topRailMesh.position.set(0, 0.87, -0.19);
+chairGroup.add(topRailMesh);
+// 3 spindles
+for (const spindleX of [-0.08, 0, 0.08]) {
+  const spindleMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.38, 8), chairWoodMaterial);
+  spindleMesh.position.set(spindleX, 0.66, -0.19);
+  chairGroup.add(spindleMesh);
+}
+
+// folded costume: high-segment box bent into cloth with one visible fold, red half and blue half
+const costumeGeometry = new THREE.BoxGeometry(0.4, 0.1, 0.3, 40, 6, 30);
+const costumePositions = costumeGeometry.attributes.position;
+const costumeColors = [];
+const redColor = new THREE.Color('#b3202a');
+const blueColor = new THREE.Color('#1e3f8a');
+for (let vertexIndex = 0; vertexIndex < costumePositions.count; vertexIndex++) {
+  const vertexX = costumePositions.getX(vertexIndex);
+  const vertexY = costumePositions.getY(vertexIndex);
+  const vertexZ = costumePositions.getZ(vertexIndex);
+  // the fold ridge along z, small wrinkles, and sagging edges
+  const foldRidge = 0.03 * Math.exp(-Math.pow((vertexX - 0.06) / 0.05, 2));
+  const wrinkles = 0.008 * Math.sin(vertexX * 40 + vertexZ * 10);
+  const edgeSag = -0.02 * Math.pow(vertexX / 0.2, 2);
+  const heightWeight = vertexY > 0 ? 1 : 0.3;
+  costumePositions.setY(vertexIndex, vertexY + (foldRidge + wrinkles + edgeSag) * heightWeight);
+  // colour blends from red to blue across x
+  const blueAmount = smoothstepValue(-0.04, 0.04, vertexX);
+  const vertexColor = redColor.clone().lerp(blueColor, blueAmount);
+  costumeColors.push(vertexColor.r, vertexColor.g, vertexColor.b);
+}
+costumeGeometry.setAttribute('color', new THREE.Float32BufferAttribute(costumeColors, 3));
+costumeGeometry.computeVertexNormals();
+const costumeMesh = new THREE.Mesh(costumeGeometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 }));
+costumeMesh.position.set(0, 0.5, 0);
+chairGroup.add(costumeMesh);
+
+// mask 0.22 m tall: smooth shape with 2 white lens shapes
+const maskGroup = new THREE.Group();
+maskGroup.position.set(-0.04, 0.66, 0.0);
+maskGroup.rotation.x = -0.5; // face tilted up toward the room
+chairGroup.add(maskGroup);
+const maskHeadMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(0.1, 32, 24),
+  new THREE.MeshStandardMaterial({ color: 0xb3202a, roughness: 0.45 })
+);
+maskHeadMesh.scale.set(0.9, 1.1, 0.6);
+maskGroup.add(maskHeadMesh);
+const lensMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, emissive: 0xffffff, emissiveIntensity: 0.4 });
+for (const lensSide of [-1, 1]) {
+  const lensMesh = new THREE.Mesh(new THREE.SphereGeometry(0.03, 20, 12), lensMaterial);
+  lensMesh.scale.set(1.2, 0.7, 0.25);
+  lensMesh.position.set(lensSide * 0.038, 0.03, 0.055);
+  lensMesh.rotation.z = -lensSide * 0.4;
+  maskGroup.add(lensMesh);
+}
+
+// ---------- cardboard box at (1.1, 0, 0.8) ----------
+const cardboardMaterial = new THREE.MeshStandardMaterial({ color: 0xb08a5a, roughness: 0.9 });
+const boxMesh = new THREE.Mesh(new RoundedBoxGeometry(0.4, 0.3, 0.3, 3, 0.012), cardboardMaterial);
+boxMesh.position.set(1.1, 0.15, 0.8);
+boxMesh.rotation.y = -0.25;
+scene.add(boxMesh);
+const flapSeamMaterial = new THREE.MeshStandardMaterial({ color: 0x5a4126, roughness: 0.9 });
+// centre seam where the two top flaps meet, plus short seams on the front and back faces
+const topSeamMesh = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.003, 0.004), flapSeamMaterial);
+topSeamMesh.position.set(0, 0.151, 0);
+boxMesh.add(topSeamMesh);
+for (const faceSide of [-1, 1]) {
+  const faceSeamMesh = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.004, 0.003), flapSeamMaterial);
+  faceSeamMesh.position.set(0, 0.1, faceSide * 0.151);
+  boxMesh.add(faceSeamMesh);
+}
+
+// ---------- ceiling bulb at (0, 2.5, -0.5), switched off ----------
+const bulbProfile = [
+  new THREE.Vector2(0.001, 0.12), new THREE.Vector2(0.02, 0.12), new THREE.Vector2(0.022, 0.09),
+  new THREE.Vector2(0.03, 0.06), new THREE.Vector2(0.045, 0.03), new THREE.Vector2(0.05, 0.0),
+  new THREE.Vector2(0.04, -0.03), new THREE.Vector2(0.02, -0.05), new THREE.Vector2(0.001, -0.055)
+];
+const bulbMesh = new THREE.Mesh(
+  new THREE.LatheGeometry(bulbProfile, 24),
+  new THREE.MeshStandardMaterial({ color: 0x9a9a98, roughness: 0.35, transparent: true, opacity: 0.7 })
+);
+bulbMesh.position.set(0, 2.45, -0.5);
+scene.add(bulbMesh);
+const bulbCordMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.05, 6), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+bulbCordMesh.position.set(0, 2.575, -0.5);
+scene.add(bulbCordMesh);
+
+// ---------- the young man ----------
+const manGroup = new THREE.Group();
+manGroup.position.set(-0.5, 0, 0.3);
+manGroup.rotation.y = Math.PI; // model faces +Z, turned so he faces -Z and we see his back
+scene.add(manGroup);
+
+const skinMaterial = new THREE.MeshStandardMaterial({ color: 0xc99a7a, roughness: 0.6 });
+const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.7 });
+const jacketMaterial = new THREE.MeshStandardMaterial({ color: 0x6a6e74, roughness: 0.9, bumpMap: makeFleeceTexture(), bumpScale: 1 });
+const jacketDarkMaterial = new THREE.MeshStandardMaterial({ color: 0x4a4e54, roughness: 0.9 });
+const jeansMaterial = new THREE.MeshStandardMaterial({ color: 0x2b3a55, roughness: 0.85 });
+const sneakerMaterial = new THREE.MeshStandardMaterial({ color: 0x2a2a2e, roughness: 0.7 });
+const soleMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d4cc, roughness: 0.8 });
+
+// legs: weight on the left leg (straight), right leg relaxed and a little forward
+for (const legSide of [-1, 1]) {
+  const isRelaxedLeg = legSide === 1;
+  const hipPoint = new THREE.Vector3(legSide * 0.09, 0.92, 0);
+  const kneePoint = new THREE.Vector3(legSide * 0.09, 0.5, isRelaxedLeg ? 0.05 : 0.01);
+  const anklePoint = new THREE.Vector3(legSide * 0.085, 0.08, isRelaxedLeg ? 0.03 : 0);
+  manGroup.add(makeTube(hipPoint, kneePoint, 0.095, 0.075, jeansMaterial));
+  manGroup.add(makeTube(kneePoint, anklePoint, 0.075, 0.055, jeansMaterial));
+  manGroup.add(makeJoint(kneePoint, 0.076, jeansMaterial));
+  // folds at the knee
+  for (const foldOffset of [-0.03, 0, 0.03]) {
+    const kneeFold = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.007, 6, 20), jeansMaterial);
+    kneeFold.rotation.x = Math.PI / 2;
+    kneeFold.position.set(kneePoint.x, kneePoint.y + foldOffset, kneePoint.z);
+    manGroup.add(kneeFold);
+  }
+  // sneaker: upper, sole and a heel block
+  const footZ = anklePoint.z + 0.04;
+  const sneakerUpper = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.06, 0.27, 3, 0.02), sneakerMaterial);
+  sneakerUpper.position.set(anklePoint.x, 0.055, footZ);
+  manGroup.add(sneakerUpper);
+  const sneakerSole = new THREE.Mesh(new RoundedBoxGeometry(0.105, 0.025, 0.285, 3, 0.01), soleMaterial);
+  sneakerSole.position.set(anklePoint.x, 0.0125, footZ);
+  manGroup.add(sneakerSole);
+  const sneakerHeel = new THREE.Mesh(new RoundedBoxGeometry(0.09, 0.08, 0.06, 3, 0.02), sneakerMaterial);
+  sneakerHeel.position.set(anklePoint.x, 0.07, footZ - 0.1);
+  manGroup.add(sneakerHeel);
+}
+
+// pelvis block under the jacket hem
+const pelvisMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.16, 0.2, 24), jeansMaterial);
+pelvisMesh.scale.set(1.25, 1, 0.75);
+pelvisMesh.position.y = 0.87;
+manGroup.add(pelvisMesh);
+
+// jacket torso: a lathe shell (radius by height), wider chest, tapered to the waist, slumped shoulders
+const jacketProfilePoints = [
+  [0.15, 0.88], [0.155, 1.0], [0.15, 1.12], [0.17, 1.3], [0.185, 1.42], [0.15, 1.5], [0.07, 1.54], [0.001, 1.55]
+];
+const jacketProfile = jacketProfilePoints.map(point => new THREE.Vector2(point[0], point[1]));
+const jacketGeometry = new THREE.LatheGeometry(jacketProfile, 48, 0, Math.PI * 2);
+// add soft cloth folds around the shell
+const jacketPositions = jacketGeometry.attributes.position;
+for (let vertexIndex = 0; vertexIndex < jacketPositions.count; vertexIndex++) {
+  const vertexX = jacketPositions.getX(vertexIndex);
+  const vertexY = jacketPositions.getY(vertexIndex);
+  const vertexZ = jacketPositions.getZ(vertexIndex);
+  const angleAroundBody = Math.atan2(vertexZ, vertexX);
+  const foldAmount = 1 + 0.025 * Math.sin(angleAroundBody * 7 + vertexY * 18) * (1.55 - vertexY);
+  jacketPositions.setX(vertexIndex, vertexX * foldAmount);
+  jacketPositions.setZ(vertexIndex, vertexZ * foldAmount);
+}
+jacketGeometry.computeVertexNormals();
+const jacketMesh = new THREE.Mesh(jacketGeometry, jacketMaterial);
+jacketMesh.scale.set(1.25, 1, 0.75);
+manGroup.add(jacketMesh);
+
+// hem band at the bottom of the jacket
+const hemMesh = new THREE.Mesh(new THREE.TorusGeometry(0.152, 0.012, 8, 40), jacketDarkMaterial);
+hemMesh.rotation.x = Math.PI / 2;
+hemMesh.scale.set(1.25, 0.75, 1);
+hemMesh.position.y = 0.885;
+manGroup.add(hemMesh);
+
+// zipper seam down the front: small boxes following the jacket radius
+function getJacketRadiusAtHeight(height) {
+  for (let pointIndex = 0; pointIndex < jacketProfilePoints.length - 1; pointIndex++) {
+    const lower = jacketProfilePoints[pointIndex];
+    const upper = jacketProfilePoints[pointIndex + 1];
+    if (height >= lower[1] && height <= upper[1]) {
+      const blend = (height - lower[1]) / (upper[1] - lower[1]);
+      return lower[0] + (upper[0] - lower[0]) * blend;
+    }
+  }
+  return 0.15;
+}
+for (let zipperHeight = 0.9; zipperHeight < 1.5; zipperHeight += 0.025) {
+  const zipperTooth = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.012, 0.006), new THREE.MeshStandardMaterial({ color: 0x9a9a9a, roughness: 0.4, metalness: 0.5 }));
+  zipperTooth.position.set(0, zipperHeight, getJacketRadiusAtHeight(zipperHeight) * 0.75 + 0.002);
+  manGroup.add(zipperTooth);
+}
+
+// arms: shoulders slumped, elbows bent, hands in the pockets (no fingers)
+for (const armSide of [-1, 1]) {
+  const shoulderPoint = new THREE.Vector3(armSide * 0.235, 1.42, 0);
+  const elbowPoint = new THREE.Vector3(armSide * 0.27, 1.15, -0.04);
+  const wristPoint = new THREE.Vector3(armSide * 0.19, 0.93, 0.1);
+  manGroup.add(makeJoint(shoulderPoint, 0.062, jacketMaterial));
+  manGroup.add(makeTube(shoulderPoint, elbowPoint, 0.06, 0.052, jacketMaterial));
+  manGroup.add(makeJoint(elbowPoint, 0.054, jacketMaterial));
+  manGroup.add(makeTube(elbowPoint, wristPoint, 0.052, 0.045, jacketMaterial));
+  // folds at the elbow
+  for (const foldOffset of [-0.025, 0.025]) {
+    const elbowFold = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.006, 6, 16), jacketMaterial);
+    elbowFold.position.set(elbowPoint.x, elbowPoint.y + foldOffset, elbowPoint.z);
+    elbowFold.rotation.x = Math.PI / 2;
+    manGroup.add(elbowFold);
+  }
+  // ribbed cuff where the arm disappears into the pocket
+  const cuffMesh = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.011, 8, 16), jacketDarkMaterial);
+  cuffMesh.position.copy(wristPoint);
+  cuffMesh.lookAt(elbowPoint);
+  manGroup.add(cuffMesh);
+}
+
+// everything above the chest that rises with breathing: neck, hood, head
+const breathingGroup = new THREE.Group();
+manGroup.add(breathingGroup);
+
+const neckMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.14, 16), skinMaterial);
+neckMesh.position.y = 1.54;
+breathingGroup.add(neckMesh);
+
+// hood bunched at the neck: a ring around the collar plus a heavy sack at the back
+const hoodRingMesh = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.035, 12, 32), jacketMaterial);
+hoodRingMesh.rotation.x = Math.PI / 2;
+hoodRingMesh.scale.set(1.15, 1, 1);
+hoodRingMesh.position.y = 1.52;
+breathingGroup.add(hoodRingMesh);
+const hoodSackMesh = new THREE.Mesh(new THREE.SphereGeometry(0.09, 24, 16), jacketMaterial);
+hoodSackMesh.scale.set(1.3, 0.9, 0.8);
+hoodSackMesh.position.set(0, 1.51, -0.1);
+breathingGroup.add(hoodSackMesh);
+for (const hoodFoldX of [-0.05, 0.05]) {
+  const hoodFold = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.008, 6, 16), jacketMaterial);
+  hoodFold.position.set(hoodFoldX, 1.52, -0.14);
+  hoodFold.rotation.y = Math.PI / 2;
+  breathingGroup.add(hoodFold);
+}
+
+// head pivots at the base of the neck so it can lower
+const headPivot = new THREE.Group();
+headPivot.position.set(0, 1.56, 0);
+breathingGroup.add(headPivot);
+
+const headCenterOffsetY = 0.1; // head centre sits 0.1 m above the pivot
+const skullMesh = new THREE.Mesh(new THREE.SphereGeometry(0.12, 32, 24), skinMaterial);
+skullMesh.scale.set(0.82, 1, 0.95);
+skullMesh.position.y = headCenterOffsetY;
+headPivot.add(skullMesh);
+
+for (const earSide of [-1, 1]) {
+  const earMesh = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), skinMaterial);
+  earMesh.scale.set(0.4, 1, 0.7);
+  earMesh.position.set(earSide * 0.1, headCenterOffsetY, 0.005);
+  headPivot.add(earMesh);
+}
+
+// hair: a dark cap covering the top and back of the skull, plus many strands as an instanced mesh
+const hairCapMesh = new THREE.Mesh(new THREE.SphereGeometry(0.124, 32, 20, 0, Math.PI * 2, 0, 1.9), hairMaterial);
+hairCapMesh.scale.set(0.82, 1, 0.95);
+hairCapMesh.position.y = headCenterOffsetY;
+headPivot.add(hairCapMesh);
+
+const hairStrandCount = 800;
+const hairStrandMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.0012, 0.002, 0.04, 4), hairMaterial, hairStrandCount);
+const strandHelper = new THREE.Object3D();
+const upAxis = new THREE.Vector3(0, 1, 0);
+for (let strandIndex = 0; strandIndex < hairStrandCount; strandIndex++) {
+  const angleFromTop = randomBetween(0, 1.85);
+  const angleAround = randomBetween(0, Math.PI * 2);
+  const outwardDirection = new THREE.Vector3(
+    Math.sin(angleFromTop) * Math.cos(angleAround),
+    Math.cos(angleFromTop),
+    Math.sin(angleFromTop) * Math.sin(angleAround)
+  );
+  strandHelper.position.set(outwardDirection.x * 0.124 * 0.82, headCenterOffsetY + outwardDirection.y * 0.124, outwardDirection.z * 0.124 * 0.95);
+  // strands lean slightly downward and have a little random jitter
+  const strandDirection = outwardDirection.clone().add(new THREE.Vector3(randomBetween(-0.2, 0.2), -0.3, randomBetween(-0.2, 0.2))).normalize();
+  strandHelper.quaternion.setFromUnitVectors(upAxis, strandDirection);
+  strandHelper.updateMatrix();
+  hairStrandMesh.setMatrixAt(strandIndex, strandHelper.matrix);
+}
+headPivot.add(hairStrandMesh);
+
+// ---------- lights ----------
+// cold light from the window
+const windowLight = new THREE.RectAreaLight(0x5a8aff, 3, 2.2, 1.5);
+windowLight.position.set(0, 1.65, -2.4);
+windowLight.lookAt(0, 1.65, 0);
+scene.add(windowLight);
+
+// warm light from the left
+const warmLeftLight = new THREE.RectAreaLight(0xff9a3a, 2, 1.0, 1.2);
+warmLeftLight.position.set(-1.9, 1.5, 0.5);
+warmLeftLight.lookAt(0, 1.2, 0);
+scene.add(warmLeftLight);
+
+scene.add(new THREE.AmbientLight(0x0a0c14, 0.2));
+// a weak cold fill so the room stays readable
+const fillLight = new THREE.DirectionalLight(0x6a80c0, 0.3);
+fillLight.position.set(0.5, 2, 4);
+scene.add(fillLight);
+
+// ---------- camera path ----------
+// points at script seconds 0, 4, 8, 12 (evenly spaced, so curve parameter = script time / 12)
+const cameraPathCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.2, 1.3, 2.4),
+  new THREE.Vector3(0.2, 1.4, 3.0),
+  new THREE.Vector3(0.9, 1.5, 3.7),
+  new THREE.Vector3(1.4, 1.6, 4.0)
+]);
+const cameraLookTarget = new THREE.Vector3(0, 1.2, -2.5);
+
+// depth of field focus moves from the photo to the costume around script second 7
+const photoFocusPoint = new THREE.Vector3(-0.3, 1.0, -2.35);
+const costumeFocusPoint = new THREE.Vector3(1.3, 0.55, -1.2);
+const currentFocusPoint = new THREE.Vector3();
+
+// ---------- post processing ----------
+const composer = new EffectComposer(renderer);
+// draws the room into the picture first; without this the bokeh blur has no image and the screen stays black
+composer.addPass(new RenderPass(scene, camera));
+const bokehPass = new BokehPass(scene, camera, { focus: 6, aperture: 0.0015, maxblur: 0.006 });
+composer.addPass(bokehPass);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.2, 0.3, 1.2));
+composer.addPass(new OutputPass());
+
+// vignette, film grain and fade in/out
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, fade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float time;
+    uniform float fade;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      float vignette = 1.0 - smoothstep(0.35, 0.85, length(vUv - 0.5)) * 0.45;
+      float grain = (hash(vUv * vec2(1920.0, 1080.0) + floor(time * 24.0)) - 0.5) * 0.05;
+      vec3 graded = (color.rgb * vignette + grain) * fade;
+      if (any(isnan(graded)) || any(isinf(graded))) graded = vec3(0.0);
+      gl_FragColor = vec4(graded, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- sizing: largest 16:9 box that fits the window, centred ----------
+function resizeToWindow() {
+  let width = window.innerWidth;
+  let height = width / ASPECT_RATIO;
+  if (height > window.innerHeight) {
+    height = window.innerHeight;
+    width = height * ASPECT_RATIO;
+  }
+  renderer.setSize(width, height);
+  composer.setSize(width, height);
+  renderer.domElement.style.left = (window.innerWidth - width) / 2 + 'px';
+  renderer.domElement.style.top = (window.innerHeight - height) / 2 + 'px';
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------- master clock: everything below is driven by t ----------
+function updateScene(t) {
+  const scriptTime = t * SCRIPT_DURATION_SECONDS / VIDEO_DURATION_SECONDS;
+
+  // camera: curve position with ease-in/ease-out, fixed look target, tiny handheld sway
+  const linearProgress = scriptTime / SCRIPT_DURATION_SECONDS;
+  const easedProgress = linearProgress + (smoothstepValue(0, 1, linearProgress) - linearProgress) * 0.5;
+  camera.position.copy(cameraPathCurve.getPoint(easedProgress));
+  camera.position.x += Math.sin(t * 0.9) * 0.004;
+  camera.position.y += Math.sin(t * 1.3) * 0.003;
+  camera.lookAt(cameraLookTarget);
+
+  // depth of field focus: photo first, then the costume
+  const focusBlend = smoothstepValue(5.5, 8.5, scriptTime);
+  currentFocusPoint.lerpVectors(photoFocusPoint, costumeFocusPoint, focusBlend);
+  bokehPass.uniforms['focus'].value = camera.position.distanceTo(currentFocusPoint);
+
+  // rain streaks slide down the glass at 0.3 m/s (glass is 1.5 m tall)
+  rainStreakTexture.offset.y = t * 0.3 / 1.5;
+
+  // rain shadow slides and ripples on the wall and floor
+  rainShadowTexture.offset.y = t * 0.12;
+  rainShadowTexture.offset.x = Math.sin(t * 1.3) * 0.02;
+
+  // outside light discs fading out one by one
+  redrawBackdrop(scriptTime);
+
+  // breathing: 0.01 m chest rise, head lowers 5 degrees over the clip
+  const breathAmount = (Math.sin(t * Math.PI * 2 / 4.5) + 1) / 2;
+  jacketMesh.scale.y = 1 + 0.0065 * breathAmount;
+  breathingGroup.position.y = 0.01 * breathAmount;
+  const headLoweringProgress = smoothstepValue(0, SCRIPT_DURATION_SECONDS, scriptTime);
+  headPivot.rotation.x = 0.03 + (5 * Math.PI / 180) * headLoweringProgress;
+
+  // grade pass: fade in at the start, fade out at the end
+  gradePass.uniforms.time.value = t;
+  gradePass.uniforms.fade.value = smoothstepValue(0, 0.6, t) * (1 - smoothstepValue(VIDEO_DURATION_SECONDS - 0.5, VIDEO_DURATION_SECONDS, t));
+}
+
+const startTimeMilliseconds = performance.now();
+function renderLoop() {
+  const secondsSinceStart = (performance.now() - startTimeMilliseconds) / 1000;
+  updateScene(secondsSinceStart % VIDEO_DURATION_SECONDS);
+  composer.render();
+  requestAnimationFrame(renderLoop);
+}
+renderLoop();
+</script>
+</body>
+</html>

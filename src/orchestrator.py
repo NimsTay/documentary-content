@@ -212,14 +212,14 @@ try:
     subprocess.run([sys.executable, "src/final_video_generator.py", doc_name, narrative_path] + orientation_arguments, check=True)
 
     # Last step: write the YouTube description with the same doc name
-    description_output_path = doc_folder + "/description" + file_suffix + ".txt"
+    description_output_path = doc_folder + "/description" + file_suffix + ".md"
     if os.path.exists(description_output_path):
         print("Skipping /youtube-description-maker, " + description_output_path + " already exists")
     else:
         print_step_header("/youtube-description-maker")
         description_prompt = "/youtube-description-maker Read the narrative from " + narrative_path + "."
         if is_vertical:
-            description_prompt += " Add --orientation vertical when you run description_attribution_generator.py. Get the chapter times from videos/" + doc_name + "/vertical/final_video-mobile.srt and subtract 2.5 seconds instead of 4, because the title cards are shorter."
+            description_prompt += " Add --orientation vertical when you run description_attribution_generator.py. Get the chapter times from videos/" + doc_name + "/vertical/final_video-mobile.en_US.srt and subtract 2.5 seconds instead of 4, because the title cards are shorter."
         # Claude's printed reply goes to the terminal, so the output shows here
         subprocess.run(build_claude_command(description_prompt), stdin=subprocess.DEVNULL, check=True)
         print("/youtube-description-maker finished")

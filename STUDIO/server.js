@@ -158,7 +158,7 @@ function findSceneFile(fileNames, sceneNumber, orientation) {
   return fileNames.find((fileName) => fileName.startsWith(fileNameStart)) || null;
 }
 
-// Splits narrative.md into scenes the same way image_generator.py does, returns [{ sceneNumber, scriptText, hasThreejsPrompt }]
+// Splits narrative.md into scenes the same way image_generator.py does, returns [{ sceneNumber, scriptText, threejsPrompt, hasThreejsPrompt }]
 function readScenes(docName, orientation) {
   const fullNarrativePath = getFullPath(getNarrativePath(docName, orientation));
   if (!fs.existsSync(fullNarrativePath)) {
@@ -172,7 +172,8 @@ function readScenes(docName, orientation) {
     // Same check as threejs_scene_info.py: a prompt that is empty, null or none doesn't count
     const threejsPromptMatch = sceneBlock.match(/^[#*\- ]*threejs-prompt:[ \t]*(.*)/im);
     const hasThreejsPrompt = threejsPromptMatch !== null && !["", "null", "none"].includes(threejsPromptMatch[1].trim().toLowerCase());
-    return { sceneNumber: sceneNumber, scriptText: scriptMatch ? scriptMatch[1] : "", hasThreejsPrompt: hasThreejsPrompt };
+    const threejsPrompt = hasThreejsPrompt ? threejsPromptMatch[1].trim() : "";
+    return { sceneNumber: sceneNumber, scriptText: scriptMatch ? scriptMatch[1] : "", threejsPrompt: threejsPrompt, hasThreejsPrompt: hasThreejsPrompt };
   });
 }
 
@@ -349,14 +350,18 @@ app.get("/api/:orientation/docs/:docName/status", (request, response) => {
   const audioFiles = listFolder("audio/" + docName + "/" + orientation);
   const clipFiles = listFolder("videos/" + docName + "/" + orientation + "/animated_narrated_clips");
   const realPhotoFiles = listFolder("images/" + docName + "/" + orientation + "/real_photos");
+  // The Three.js animations, step 8 links to them
+  const htmlFiles = listFolder("threejs_animations/" + docName + "/" + orientation);
   const scenes = readScenes(docName, orientation).map((scene) => ({
     sceneNumber: scene.sceneNumber,
     scriptText: scene.scriptText,
+    threejsPrompt: scene.threejsPrompt,
     imageFile: findSceneFile(imageFiles, scene.sceneNumber, orientation),
     hasThreejsPrompt: scene.hasThreejsPrompt,
     audioFile: findSceneFile(audioFiles, scene.sceneNumber, orientation),
     clipFile: findSceneFile(clipFiles, scene.sceneNumber, orientation),
     realPhotoFile: findSceneFile(realPhotoFiles, scene.sceneNumber, orientation),
+    htmlFile: findSceneFile(htmlFiles, scene.sceneNumber, orientation),
   }));
 
   response.json({
@@ -367,7 +372,7 @@ app.get("/api/:orientation/docs/:docName/status", (request, response) => {
     animationScenes: readJsonFile(getDocFilePath(docName, orientation, "animation_scenes_type.json")),
     focalCoords: readJsonFile(getDocFilePath(docName, orientation, "focal_coords.json")),
     finalVideoExists: fs.existsSync(getFullPath("videos/" + docName + "/" + orientation + "/" + addFileSuffix("final_video.mp4", orientation))),
-    descriptionExists: docFolderFiles.includes(addFileSuffix("description.txt", orientation)),
+    descriptionExists: docFolderFiles.includes(addFileSuffix("description.md", orientation)),
     jobs: docJobs,
   });
 });
@@ -485,16 +490,16 @@ app.post("/api/:orientation/docs/:docName/final-video", (request, response) => {
   response.json({ message: "started" });
 });
 
-// Last step: write the YouTube description, skipped if description.txt already exists (same as the orchestrator)
+// Last step: write the YouTube description, skipped if description.md already exists (same as the orchestrator)
 app.post("/api/:orientation/docs/:docName/description", (request, response) => {
   const { docName, orientation } = request.params;
-  const descriptionOutputPath = getDocFilePath(docName, orientation, "description.txt");
+  const descriptionOutputPath = getDocFilePath(docName, orientation, "description.md");
   if (fs.existsSync(getFullPath(descriptionOutputPath))) {
     return response.json({ message: "Skipping /youtube-description-maker, " + descriptionOutputPath + " already exists" });
   }
   let descriptionPrompt = "/youtube-description-maker Read the narrative from " + getNarrativePath(docName, orientation) + ".";
   if (orientation === "vertical") {
-    descriptionPrompt += " Add --orientation vertical when you run description_attribution_generator.py. Get the chapter times from videos/" + docName + "/vertical/final_video-mobile.srt and subtract 2.5 seconds instead of 4, because the title cards are shorter.";
+    descriptionPrompt += " Add --orientation vertical when you run description_attribution_generator.py. Get the chapter times from videos/" + docName + "/vertical/final_video-mobile.en_US.srt and subtract 2.5 seconds instead of 4, because the title cards are shorter.";
   }
   startJob(getJobName(docName, orientation, "description"), claudeCliPath, buildClaudeArguments(docName, orientation, descriptionPrompt));
   response.json({ message: "started" });

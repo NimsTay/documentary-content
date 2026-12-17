@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cosmic Tree of Light and the Cracked Wall</title>
+<meta name="claude:search" content="A 10 second looping cinematic 3D animation in a dark cosmic void. A glowing gold trunk splits into five separate colored branches ending in glowing spheres in front of a huge cracked wall of black glass, with one bright white diagonal crack. A silhouette in a long coat watches from behind. Dark sci-fi, awe and dread mood.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+// ---------- Settings ----------
+const DURATION_SECONDS = 10;
+const ONE_LOOP_ANGLE = 6.2832; // radians in a full cycle, used so motion loops seamlessly
+THREE.ColorManagement.enabled = false;
+
+// ---------- Renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 300);
+
+// ---------- Shared GLSL helpers (noise, voronoi, segment distance) ----------
+const sharedGlsl = `
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float valueNoise(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 local = fract(p);
+  local = local * local * (3.0 - 2.0 * local);
+  float a = hash21(cell);
+  float b = hash21(cell + vec2(1.0, 0.0));
+  float c = hash21(cell + vec2(0.0, 1.0));
+  float d = hash21(cell + vec2(1.0, 1.0));
+  return mix(mix(a, b, local.x), mix(c, d, local.x), local.y);
+}
+float fbm(vec2 p) {
+  float total = 0.0;
+  float amplitude = 0.5;
+  for (int i = 0; i < 4; i++) {
+    total += amplitude * valueNoise(p);
+    p *= 2.0;
+    amplitude *= 0.5;
+  }
+  return total;
+}
+// distance to the nearest cell border of a voronoi pattern (used for glass shards)
+float voronoiEdge(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 local = fract(p);
+  float nearest = 8.0;
+  float secondNearest = 8.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 neighbor = vec2(float(x), float(y));
+      vec2 point = vec2(hash21(cell + neighbor), hash21(cell + neighbor + 17.3));
+      float distanceToPoint = length(neighbor + point - local);
+      if (distanceToPoint < nearest) { secondNearest = nearest; nearest = distanceToPoint; }
+      else if (distanceToPoint < secondNearest) { secondNearest = distanceToPoint; }
+    }
+  }
+  return secondNearest - nearest;
+}
+float distanceToSegment(vec2 p, vec2 a, vec2 b) {
+  vec2 ab = b - a;
+  float along = clamp(dot(p - a, ab) / max(dot(ab, ab), 0.000001), 0.0, 1.0);
+  return length(p - a - ab * along);
+}
+`;
+
+// ---------- Light sources (5 branch tips + the trunk split) ----------
+const COLOR_ORANGE = new THREE.Color(1.0, 0.42, 0.08);
+const COLOR_GOLD = new THREE.Color(1.0, 0.72, 0.22);
+const COLOR_BLUE = new THREE.Color(0.2, 0.5, 1.0);
+const COLOR_VIOLET = new THREE.Color(0.6, 0.25, 1.0);
+const COLOR_GREEN = new THREE.Color(0.2, 0.95, 0.45);
+
+const trunkSplitPoint = new THREE.Vector3(0, -2.5, -3);
+// each branch: where it ends (x, y) and its color. Order left to right so none cross.
+const branchDefinitions = [
+  { endX: -8.0, endY: 1.8, color: COLOR_ORANGE },
+  { endX: -4.2, endY: 3.4, color: COLOR_BLUE },
+  { endX: 0.0, endY: 4.4, color: COLOR_VIOLET },
+  { endX: 4.2, endY: 3.4, color: COLOR_GREEN },
+  { endX: 8.0, endY: 1.8, color: COLOR_ORANGE }
+];
+
+const lightSourcePositions = branchDefinitions.map(branch => new THREE.Vector3(branch.endX, branch.endY, -4));
+const lightSourceColors = branchDefinitions.map(branch => branch.color.clone());
+lightSourcePositions.push(trunkSplitPoint.clone());
+lightSourceColors.push(COLOR_GOLD.clone());
+
+// ---------- Background: violet mist ----------
+const mistUniforms = { uTime: { value: 0 } };
+const mistMaterial = new THREE.ShaderMaterial({
+  uniforms: mistUniforms,
+  depthWrite: false,
+  vertexShader: `
+    varying vec3 vWorld;
+    void main() {
+      vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+      gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+    }`,
+  fragmentShader: sharedGlsl + `
+    uniform float uTime;
+    varying vec3 vWorld;
+    void main() {
+      float loopAngle = 6.2832 * uTime / 10.0;
+      vec2 drift = vec2(cos(loopAngle), sin(loopAngle)) * 0.6;
+      float mist = fbm(vWorld.xy * 0.03 + drift);
+      float mistDetail = fbm(vWorld.xy * 0.08 - drift);
+      vec3 spaceColor = vec3(0.012, 0.010, 0.030);
+      vec3 violetMist = vec3(0.30, 0.10, 0.52);
+      vec3 color = spaceColor + violetMist * smoothstep(0.35, 0.85, mist) * 0.22 * (0.5 + mistDetail);
+      color = clamp(color, 0.0, 1.0);
+      if (any(isnan(color)) || any(isinf(color))) color = vec3(0.02);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+const mistPlane = new THREE.Mesh(new THREE.PlaneGeometry(260, 140), mistMaterial);
+mistPlane.position.set(0, 0, -55);
+mistPlane.renderOrder = -2;
+scene.add(mistPlane);
+
+// ---------- Background: 30 pinprick stars (in the sky band above the wall) ----------
+const STAR_COUNT = 30;
+const starPositions = new Float32Array(STAR_COUNT * 3);
+const starSizes = new Float32Array(STAR_COUNT);
+const starPhases = new Float32Array(STAR_COUNT);
+for (let i = 0; i < STAR_COUNT; i++) {
+  starPositions[i * 3] = (Math.random() - 0.5) * 90;
+  starPositions[i * 3 + 1] = 11 + Math.random() * 15;
+  starPositions[i * 3 + 2] = -50;
+  starSizes[i] = 2.5 + Math.random() * 2.5;
+  starPhases[i] = Math.random() * ONE_LOOP_ANGLE;
+}
+const starGeometry = new THREE.BufferGeometry();
+starGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+starGeometry.setAttribute('aSize', new THREE.BufferAttribute(starSizes, 1));
+starGeometry.setAttribute('aPhase', new THREE.BufferAttribute(starPhases, 1));
+const starUniforms = { uTime: { value: 0 }, uPixelRatio: { value: 1 } };
+const starMaterial = new THREE.ShaderMaterial({
+  uniforms: starUniforms,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute float aSize;
+    attribute float aPhase;
+    uniform float uTime;
+    uniform float uPixelRatio;
+    varying float vTwinkle;
+    void main() {
+      vTwinkle = 0.7 + 0.3 * sin(6.2832 * 2.0 * uTime / 10.0 + aPhase);
+      gl_PointSize = aSize * uPixelRatio;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    varying float vTwinkle;
+    void main() {
+      float distanceFromCenter = length(gl_PointCoord - 0.5);
+      float roundFade = 1.0 - smoothstep(0.0, 0.5, distanceFromCenter);
+      vec3 color = vec3(0.85, 0.88, 1.0) * roundFade * vTwinkle;
+      gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+    }`
+});
+const stars = new THREE.Points(starGeometry, starMaterial);
+stars.renderOrder = -1;
+scene.add(stars);
+
+// ---------- Midground: huge cracked wall of glassy black stone ----------
+// crack points in wall space, lower left to upper right, jagged
+const crackPoints = [
+  [-20, -11], [-14.5, -7.4], [-11.5, -7.9], [-7, -4.2], [-3.2, -4.6], [0.5, -0.9],
+  [4, -1.3], [8, 2.7], [12, 2.9], [16, 6.5], [21, 9.5]
+].map(point => new THREE.Vector2(point[0], point[1]));
+
+const wallUniforms = {
+  uTime: { value: 0 },
+  uCrackPoints: { value: crackPoints },
+  uSourcePositions: { value: lightSourcePositions },
+  uSourceColors: { value: lightSourceColors.map(color => new THREE.Vector3(color.r, color.g, color.b)) }
+};
+const wallMaterial = new THREE.ShaderMaterial({
+  uniforms: wallUniforms,
+  vertexShader: `
+    varying vec3 vWorld;
+    void main() {
+      vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+      gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+    }`,
+  fragmentShader: sharedGlsl + `
+    uniform float uTime;
+    uniform vec2 uCrackPoints[11];
+    uniform vec3 uSourcePositions[6];
+    uniform vec3 uSourceColors[6];
+    varying vec3 vWorld;
+    void main() {
+      vec2 p = vWorld.xy;
+
+      // jagged top edge of the wall, space shows above it
+      float topEdge = 8.0 + fbm(vec2(p.x * 0.6, 3.0)) * 2.5 + 0.8 * valueNoise(vec2(p.x * 3.0, 7.0));
+      if (p.y > topEdge) discard;
+
+      // colored light that the branches throw onto the glass
+      vec3 branchLight = vec3(0.0);
+      for (int i = 0; i < 6; i++) {
+        vec2 offset = p - uSourcePositions[i].xy;
+        branchLight += uSourceColors[i] / (1.0 + dot(offset, offset) * 0.06);
+      }
+
+      // dark glass with faint streaks
+      float streaks = fbm(vec2(p.x * 0.25 + p.y * 0.6, p.y * 0.25 - p.x * 0.1));
+      vec3 color = vec3(0.012, 0.013, 0.022) + vec3(0.02, 0.02, 0.04) * streaks;
+      color += branchLight * 0.2 * (0.4 + 1.2 * streaks);
+
+      // glass shard lines catch the light
+      float smallShardLines = 1.0 - smoothstep(0.0, 0.05, voronoiEdge(p * 0.28));
+      float bigShardLines = 1.0 - smoothstep(0.0, 0.025, voronoiEdge(p * 0.09 + 5.0));
+      float shardLines = max(smallShardLines * 0.6, bigShardLines);
+      color += shardLines * (vec3(0.012, 0.012, 0.02) + branchLight * 0.9);
+
+      // the one bright jagged crack
+      float distanceToCrack = 100.0;
+      for (int i = 0; i < 10; i++) {
+        distanceToCrack = min(distanceToCrack, distanceToSegment(p, uCrackPoints[i], uCrackPoints[i + 1]));
+      }
+      distanceToCrack += (valueNoise(p * 4.0) - 0.5) * 0.06;
+      float crackPulse = 0.9 + 0.1 * sin(6.2832 * 2.0 * uTime / 10.0);
+      vec3 crackColor = vec3(0.92, 0.94, 1.0);
+      float crackCore = 1.0 - smoothstep(0.04, 0.11, distanceToCrack);
+      float crackHalo = exp(-distanceToCrack * 1.6) * 0.35;
+      color += crackColor * (crackCore + crackHalo * 0.5) * crackPulse;
+      color += shardLines * crackColor * exp(-distanceToCrack * 0.9) * 0.5;
+
+      color = clamp(color, 0.0, 1.0);
+      if (any(isnan(color)) || any(isinf(color))) color = vec3(0.02);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(90, 50), wallMaterial);
+wall.position.set(0, 0, -14);
+scene.add(wall);
+
+// ---------- Glowing tree: trunk + 5 branches + glowing spheres ----------
+function makeGlowTubeMaterial(color, phase) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Vector3(color.r, color.g, color.b) }, uTime: { value: 0 }, uPhase: { value: phase } },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewPosition;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+        vViewPosition = -viewPosition.xyz;
+        gl_Position = projectionMatrix * viewPosition;
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform float uPhase;
+      varying vec3 vNormalView;
+      varying vec3 vViewPosition;
+      varying vec2 vUv;
+      void main() {
+        vec3 normal = normalize(vNormalView);
+        vec3 viewDirection = normalize(vViewPosition);
+        float facing = clamp(dot(normal, viewDirection), 0.0, 1.0);
+        float core = pow(facing, 2.5);
+        float pulse = 0.5 + 0.5 * sin(6.2832 * (vUv.x * 4.0 - 3.0 * uTime / 10.0) + uPhase);
+        float energy = 0.8 + 0.25 * pulse;
+        vec3 warmCream = vec3(0.98, 0.93, 0.82);
+        vec3 color = uColor * energy * (0.55 + 0.45 * facing);
+        color = mix(color, warmCream, core * 0.45);
+        color = clamp(color, 0.0, 1.0);
+        if (any(isnan(color)) || any(isinf(color))) color = vec3(0.9, 0.6, 0.2);
+        gl_FragColor = vec4(color, 1.0);
+      }`
+  });
+}
+
+// soft round glow texture drawn on a canvas
+function makeHaloTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const context = canvas.getContext('2d');
+  const gradient = context.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.35, 'rgba(255,255,255,0.35)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(canvas);
+}
+const haloTexture = makeHaloTexture();
+
+function makeHalo(color, size, opacity) {
+  const material = new THREE.SpriteMaterial({ map: haloTexture, color: color, transparent: true, opacity: opacity, blending: THREE.AdditiveBlending, depthWrite: false });
+  const halo = new THREE.Sprite(material);
+  halo.scale.set(size, size, 1);
+  return halo;
+}
+
+const glowTubeMaterials = [];
+const sphereHalos = [];
+
+// trunk rises from the bottom foreground up to the split point
+const trunkCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, -7.5, 1), new THREE.Vector3(0, -5.5, -0.5), new THREE.Vector3(0, -3.8, -2.2), trunkSplitPoint
+]);
+const trunkMaterial = makeGlowTubeMaterial(COLOR_GOLD, 0);
+glowTubeMaterials.push(trunkMaterial);
+scene.add(new THREE.Mesh(new THREE.TubeGeometry(trunkCurve, 60, 0.55, 20, false), trunkMaterial));
+
+const splitHalo = makeHalo(COLOR_GOLD, 5, 0.3);
+splitHalo.position.copy(trunkSplitPoint);
+scene.add(splitHalo);
+
+// each branch curves out from the split point and ends in a sphere
+branchDefinitions.forEach((branch, branchIndex) => {
+  const heightToCover = branch.endY - trunkSplitPoint.y;
+  const branchCurve = new THREE.CatmullRomCurve3([
+    trunkSplitPoint.clone(),
+    new THREE.Vector3(branch.endX * 0.22, trunkSplitPoint.y + heightToCover * 0.4, -3.3),
+    new THREE.Vector3(branch.endX * 0.6, trunkSplitPoint.y + heightToCover * 0.8, -3.7),
+    new THREE.Vector3(branch.endX, branch.endY, -4)
+  ]);
+  const branchMaterial = makeGlowTubeMaterial(branch.color, branchIndex * 1.3);
+  glowTubeMaterials.push(branchMaterial);
+  scene.add(new THREE.Mesh(new THREE.TubeGeometry(branchCurve, 80, 0.3, 18, false), branchMaterial));
+
+  // glowing sphere at the tip
+  const sphereColor = branch.color.clone().lerp(new THREE.Color(0.98, 0.93, 0.82), 0.45);
+  const tipSphere = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 24), new THREE.MeshBasicMaterial({ color: sphereColor }));
+  tipSphere.position.set(branch.endX, branch.endY, -4);
+  scene.add(tipSphere);
+
+  const tipHalo = makeHalo(branch.color, 3.2, 0.45);
+  tipHalo.position.copy(tipSphere.position);
+  scene.add(tipHalo);
+  sphereHalos.push({ halo: tipHalo, phase: branchIndex * 1.1 });
+});
+
+// ---------- Foreground right: silhouette in a long dark coat, seen from behind ----------
+const figureMaterial = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  vertexShader: `
+    varying vec3 vNormalWorld;
+    varying vec3 vViewDirectionWorld;
+    void main() {
+      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+      vNormalWorld = normalize(mat3(modelMatrix) * normal);
+      vViewDirectionWorld = normalize(cameraPosition - worldPosition.xyz);
+      gl_Position = projectionMatrix * viewMatrix * worldPosition;
+    }`,
+  fragmentShader: `
+    varying vec3 vNormalWorld;
+    varying vec3 vViewDirectionWorld;
+    void main() {
+      vec3 normal = normalize(vNormalWorld);
+      if (!gl_FrontFacing) normal = -normal;
+      float rim = pow(1.0 - clamp(dot(normal, normalize(vViewDirectionWorld)), 0.0, 1.0), 2.0);
+      // light comes from the tree: toward the left, slightly up, and away from the camera
+      float facingTheGlow = clamp(dot(normal, normalize(vec3(-0.7, 0.35, -0.6))), 0.0, 1.0);
+      vec3 rimColorLow = vec3(1.0, 0.45, 0.10);
+      vec3 rimColorHigh = vec3(0.30, 0.50, 1.0);
+      vec3 rimColor = mix(rimColorLow, rimColorHigh, smoothstep(-0.3, 0.8, normal.y));
+      vec3 color = vec3(0.012, 0.012, 0.016);
+      color += rimColor * facingTheGlow * (0.15 + rim * 1.1);
+      color += vec3(0.9, 0.92, 1.0) * max(normal.y, 0.0) * rim * 0.12;
+      color = clamp(color, 0.0, 1.0);
+      if (any(isnan(color)) || any(isinf(color))) color = vec3(0.01);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+
+const figure = new THREE.Group();
+// long coat as a smooth lathe shape (radius, height)
+const coatProfile = [
+  [0.0, 0.0], [0.9, 0.0], [0.85, 0.35], [0.66, 1.7], [0.52, 2.9], [0.56, 3.55], [0.5, 3.95], [0.3, 4.15], [0.0, 4.2]
+].map(point => new THREE.Vector2(point[0], point[1]));
+figure.add(new THREE.Mesh(new THREE.LatheGeometry(coatProfile, 32), figureMaterial));
+// head (back of the head only, no face visible)
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 24, 24), figureMaterial);
+head.position.y = 4.6;
+figure.add(head);
+// tall open collar around the head
+const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.34, 0.8, 28, 1, true), figureMaterial);
+collar.position.y = 4.55;
+figure.add(collar);
+figure.position.set(5, -4.3, -1.5);
+scene.add(figure);
+
+// ---------- Post grade pass: contrast, cool shadows, film grain, vignette, fade ----------
+const composerTarget = new THREE.WebGLRenderTarget(1280, 720, { samples: 4, type: THREE.HalfFloatType });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 0 }, uResolution: { value: new THREE.Vector2(1280, 720) } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uFade;
+    uniform vec2 uResolution;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      // gentle contrast curve
+      vec3 curved = color * color * (3.0 - 2.0 * color);
+      color = mix(color, curved, 0.4);
+      // cool shadows, slightly lifted blacks
+      float brightness = dot(color, vec3(0.299, 0.587, 0.114));
+      color += vec3(-0.003, 0.0, 0.012) * (1.0 - brightness) + 0.006;
+      // fine film grain
+      float grain = hash(floor(vUv * uResolution) + floor(uTime * 24.0)) - 0.5;
+      color += grain * 0.03;
+      // vignette
+      float distanceFromCenter = distance(vUv, vec2(0.5));
+      color *= 1.0 - smoothstep(0.35, 0.85, distanceFromCenter) * 0.5;
+      color *= uFade;
+      color = clamp(color, 0.0, 1.0);
+      if (any(isnan(color)) || any(isinf(color))) color = vec3(0.02);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- Sizing: largest 16:9 box that fits the window ----------
+function fitCanvasToWindow() {
+  let canvasWidth = window.innerWidth;
+  let canvasHeight = canvasWidth * 9 / 16;
+  if (canvasHeight > window.innerHeight) {
+    canvasHeight = window.innerHeight;
+    canvasWidth = canvasHeight * 16 / 9;
+  }
+  const pixelRatio = Math.min(window.devicePixelRatio, 1.6);
+  renderer.setPixelRatio(pixelRatio);
+  renderer.setSize(canvasWidth, canvasHeight);
+  composer.setPixelRatio(pixelRatio);
+  composer.setSize(canvasWidth, canvasHeight);
+  gradePass.uniforms.uResolution.value.set(canvasWidth * pixelRatio, canvasHeight * pixelRatio);
+  starUniforms.uPixelRatio.value = pixelRatio;
+}
+window.addEventListener('resize', fitCanvasToWindow);
+fitCanvasToWindow();
+
+// ---------- Everything is driven by the master clock t (seconds) ----------
+function updateScene(t) {
+  const loopAngle = ONE_LOOP_ANGLE * t / DURATION_SECONDS;
+
+  // camera: slow push forward and back, tiny sideways drift, always looking straight ahead
+  camera.position.set(0.25 * Math.sin(loopAngle), 0.1 * Math.cos(loopAngle), 11.25 + 0.75 * Math.cos(loopAngle));
+  camera.lookAt(0.3 * Math.sin(loopAngle), 0.2, -20);
+
+  // shader clocks
+  mistUniforms.uTime.value = t;
+  starUniforms.uTime.value = t;
+  wallUniforms.uTime.value = t;
+  glowTubeMaterials.forEach(material => { material.uniforms.uTime.value = t; });
+  gradePass.uniforms.uTime.value = t;
+
+  // tip halos breathe two full times per loop
+  sphereHalos.forEach(item => {
+    const breathing = 1 + 0.08 * Math.sin(loopAngle * 2 + item.phase);
+    item.halo.scale.set(3.2 * breathing, 3.2 * breathing, 1);
+  });
+
+  // the figure sways very slightly
+  figure.rotation.z = 0.008 * Math.sin(loopAngle);
+
+  // fade in at the start, fade out at the end
+  const fadeIn = Math.min(t / 0.6, 1);
+  const fadeOut = Math.min((DURATION_SECONDS - t) / 0.6, 1);
+  gradePass.uniforms.uFade.value = Math.max(Math.min(fadeIn, fadeOut), 0);
+}
+
+const startTime = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const t = ((performance.now() - startTime) / 1000) % DURATION_SECONDS;
+  updateScene(t);
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

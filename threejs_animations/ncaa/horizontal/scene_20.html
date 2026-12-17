@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Meeting room at night</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+
+// ---------------------------------------------------------------- timing
+// The master clock runs 0 -> DURATION_SECONDS, then loops. Keyframes from the brief
+// were written for 14 s, so they are scaled by STORY_SECONDS / DURATION_SECONDS.
+const DURATION_SECONDS = 11.44;
+const STORY_SECONDS = 14;
+const storyTimeFromClock = (clockSeconds) => (clockSeconds / DURATION_SECONDS) * STORY_SECONDS;
+const smoothstep01 = (value) => { const v = Math.min(Math.max(value, 0), 1); return v * v * (3 - 2 * v); };
+
+// ---------------------------------------------------------------- renderer and composer
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.4;
+document.body.appendChild(renderer.domElement);
+
+RectAreaLightUniformsLib.init();
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x0e1220, 0.015);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.12;
+
+// 35 mm lens on this sensor = 38 degree vertical field of view
+const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 800);
+
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+composer.addPass(new RenderPass(scene, camera));
+const depthOfFieldPass = new BokehPass(scene, camera, { focus: 4, aperture: 0.0004, maxblur: 0.01 });
+composer.addPass(depthOfFieldPass);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.35, 0.4, 0.85);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// Grade pass: vignette, film grain and fade in / fade out only
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, fade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float time; uniform float fade; varying vec2 vUv;
+    void main(){
+      vec4 color = texture2D(tDiffuse, vUv);
+      float vignette = 1.0 - smoothstep(0.35, 0.95, distance(vUv, vec2(0.5)));
+      color.rgb *= mix(0.6, 1.0, vignette);
+      float grain = fract(sin(dot(vUv * vec2(1920.0, 1080.0) + time * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      color.rgb += grain * 0.03;
+      color.rgb *= fade;
+      gl_FragColor = color;
+    }`
+});
+composer.addPass(gradePass);
+
+// Fit a 16:9 canvas into the window with black bars
+function resizeToWindow() {
+  const windowWidth = window.innerWidth;
+  const windowHeight = window.innerHeight;
+  const canvasWidth = Math.min(windowWidth, windowHeight * 16 / 9);
+  const canvasHeight = canvasWidth * 9 / 16;
+  renderer.setSize(canvasWidth, canvasHeight);
+  composer.setSize(canvasWidth, canvasHeight);
+  renderer.domElement.style.left = ((windowWidth - canvasWidth) / 2) + 'px';
+  renderer.domElement.style.top = ((windowHeight - canvasHeight) / 2) + 'px';
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------------------------------------------------------------- helper textures and shapes
+// Noise canvas used for carpet fibres and leather bump
+function makeNoiseTexture(repeatX, repeatY) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(256, 256);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const shade = 170 + Math.random() * 85;
+    image.data[i] = image.data[i + 1] = image.data[i + 2] = shade;
+    image.data[i + 3] = 255;
+  }
+  context.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(repeatX, repeatY);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// Wood grain: vertical stripes (grain runs along the table length)
+function makeWoodTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const context = canvas.getContext('2d');
+  for (let x = 0; x < 256; x++) {
+    const shade = 200 + Math.sin(x * 0.35) * 18 + Math.random() * 37;
+    context.fillStyle = `rgb(${shade},${shade},${shade})`;
+    context.fillRect(x, 0, 1, 256);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(0.8, 0.25);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// Rounded rectangle centred on the origin
+function makeRoundedRectShape(width, height, cornerRadius) {
+  const halfWidth = width / 2;
+  const halfHeight = height / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfWidth + cornerRadius, -halfHeight);
+  shape.lineTo(halfWidth - cornerRadius, -halfHeight);
+  shape.quadraticCurveTo(halfWidth, -halfHeight, halfWidth, -halfHeight + cornerRadius);
+  shape.lineTo(halfWidth, halfHeight - cornerRadius);
+  shape.quadraticCurveTo(halfWidth, halfHeight, halfWidth - cornerRadius, halfHeight);
+  shape.lineTo(-halfWidth + cornerRadius, halfHeight);
+  shape.quadraticCurveTo(-halfWidth, halfHeight, -halfWidth, halfHeight - cornerRadius);
+  shape.lineTo(-halfWidth, -halfHeight + cornerRadius);
+  shape.quadraticCurveTo(-halfWidth, -halfHeight, -halfWidth + cornerRadius, -halfHeight);
+  return shape;
+}
+
+// Extrudes a shape so that the shape's XY plane becomes the floor plan and the extrusion points up (+Y)
+function makeUprightExtrusion(shape, heightMeters, bevelSizeMeters) {
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: heightMeters, bevelEnabled: true, bevelSize: bevelSizeMeters,
+    bevelThickness: bevelSizeMeters, bevelSegments: 3, curveSegments: 10
+  });
+  geometry.rotateX(-Math.PI / 2);
+  return geometry;
+}
+
+// ---------------------------------------------------------------- materials
+const carpetMaterial = new THREE.MeshStandardMaterial({ color: 0x2a2e36, roughness: 1.0, map: makeNoiseTexture(12, 12) });
+const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x2b2d34, roughness: 0.9 });
+const ceilingMaterial = new THREE.MeshStandardMaterial({ color: 0x1e2026, roughness: 0.95 });
+const tableMaterial = new THREE.MeshStandardMaterial({ color: 0x2a1d14, roughness: 0.25, map: makeWoodTexture() });
+const leatherMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1a1e, roughness: 0.45, bumpMap: makeNoiseTexture(3, 3), bumpScale: 1.5 });
+const folderMaterial = new THREE.MeshStandardMaterial({ color: 0xf4f4f0, roughness: 0.8 });
+const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.6 });
+const glassMaterial = new THREE.MeshPhysicalMaterial({ color: 0xffffff, transmission: 0.9, thickness: 0.02, roughness: 0.05, ior: 1.45 });
+const towerMaterial = new THREE.MeshStandardMaterial({ color: 0x20242c, roughness: 0.7 });
+const penMaterial = new THREE.MeshStandardMaterial({ color: 0x0d0f14, metalness: 0.9, roughness: 0.2, emissive: 0xffe2b0, emissiveIntensity: 0 });
+
+// ---------------------------------------------------------------- room shell
+// Room is 10 m wide, 3.6 m tall, from z = -4 (window wall) to z = 8
+const ROOM_HALF_WIDTH = 5;
+const ROOM_HEIGHT = 3.6;
+
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 12), carpetMaterial);
+floorMesh.rotation.x = -Math.PI / 2;
+floorMesh.position.set(0, 0, 2);
+scene.add(floorMesh);
+
+const ceilingMesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 12), ceilingMaterial);
+ceilingMesh.rotation.x = Math.PI / 2;
+ceilingMesh.position.set(0, ROOM_HEIGHT, 2);
+scene.add(ceilingMesh);
+
+for (const sideSign of [-1, 1]) {
+  const sideWall = new THREE.Mesh(new THREE.PlaneGeometry(12, ROOM_HEIGHT), wallMaterial);
+  sideWall.rotation.y = -sideSign * Math.PI / 2;
+  sideWall.position.set(sideSign * ROOM_HALF_WIDTH, ROOM_HEIGHT / 2, 2);
+  scene.add(sideWall);
+}
+
+// Window: 6 m wide, 3 m high, spanning x -4..2 and y 0.4..3.4 on the back wall (z = -4)
+const WINDOW_LEFT = -4, WINDOW_RIGHT = 2, WINDOW_BOTTOM = 0.4, WINDOW_TOP = 3.4;
+const backWallShape = new THREE.Shape();
+backWallShape.moveTo(-ROOM_HALF_WIDTH, 0);
+backWallShape.lineTo(ROOM_HALF_WIDTH, 0);
+backWallShape.lineTo(ROOM_HALF_WIDTH, ROOM_HEIGHT);
+backWallShape.lineTo(-ROOM_HALF_WIDTH, ROOM_HEIGHT);
+const windowHole = new THREE.Path();
+windowHole.moveTo(WINDOW_LEFT, WINDOW_BOTTOM);
+windowHole.lineTo(WINDOW_LEFT, WINDOW_TOP);
+windowHole.lineTo(WINDOW_RIGHT, WINDOW_TOP);
+windowHole.lineTo(WINDOW_RIGHT, WINDOW_BOTTOM);
+backWallShape.holes.push(windowHole);
+const backWall = new THREE.Mesh(new THREE.ShapeGeometry(backWallShape), wallMaterial);
+backWall.position.z = -4;
+scene.add(backWall);
+
+// Glass pane (hidden from the depth-of-field depth pass so the skyline stays focusable)
+const windowGlass = new THREE.Mesh(new THREE.PlaneGeometry(6, 3), glassMaterial);
+windowGlass.position.set((WINDOW_LEFT + WINDOW_RIGHT) / 2, (WINDOW_BOTTOM + WINDOW_TOP) / 2, -4.01);
+scene.add(windowGlass);
+
+// Window frame: outer bars plus two vertical mullions
+function addFrameBar(centerX, centerY, barWidth, barHeight) {
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(barWidth, barHeight, 0.12), frameMaterial);
+  bar.position.set(centerX, centerY, -3.97);
+  scene.add(bar);
+}
+const windowCenterX = (WINDOW_LEFT + WINDOW_RIGHT) / 2;
+const windowCenterY = (WINDOW_BOTTOM + WINDOW_TOP) / 2;
+addFrameBar(windowCenterX, WINDOW_BOTTOM, 6.1, 0.1);
+addFrameBar(windowCenterX, WINDOW_TOP, 6.1, 0.1);
+addFrameBar(WINDOW_LEFT, windowCenterY, 0.1, 3.1);
+addFrameBar(WINDOW_RIGHT, windowCenterY, 0.1, 3.1);
+addFrameBar(-2, windowCenterY, 0.06, 3.0);
+addFrameBar(0, windowCenterY, 0.06, 3.0);
+
+// ---------------------------------------------------------------- conference table
+// Top: 1.2 m x 4.0 m, top surface at y = 0.76, beveled edges
+const tableTopGeometry = makeUprightExtrusion(makeRoundedRectShape(1.2, 4.0, 0.05), 0.05, 0.01);
+const tableTop = new THREE.Mesh(tableTopGeometry, tableMaterial);
+tableTop.position.y = 0.70;
+scene.add(tableTop);
+
+// Two beveled panel legs
+for (const legSideSign of [-1, 1]) {
+  const legShape = makeRoundedRectShape(0.9, 0.68, 0.02);
+  const legGeometry = new THREE.ExtrudeGeometry(legShape, { depth: 0.05, bevelEnabled: true, bevelSize: 0.01, bevelThickness: 0.01, bevelSegments: 2 });
+  legGeometry.center();
+  const panelLeg = new THREE.Mesh(legGeometry, tableMaterial);
+  panelLeg.rotation.y = Math.PI / 2;
+  panelLeg.position.set(legSideSign * 0.45, 0.34, 0);
+  scene.add(panelLeg);
+}
+
+// ---------------------------------------------------------------- folders and pen
+// Three blank folders with rounded corners stacked at x = -0.35, z = 1.2
+const folderGeometry = makeUprightExtrusion(makeRoundedRectShape(0.32, 0.24, 0.02), 0.016, 0.002);
+folderGeometry.center();
+for (let folderIndex = 0; folderIndex < 3; folderIndex++) {
+  const folder = new THREE.Mesh(folderGeometry, folderMaterial);
+  folder.position.set(-0.35, 0.77 + folderIndex * 0.02, 1.2);
+  folder.rotation.y = (folderIndex - 1) * 0.06;
+  scene.add(folder);
+}
+
+// Pen 0.14 m long lying on top of the stack
+const penGeometry = new THREE.CylinderGeometry(0.006, 0.006, 0.14, 14);
+penGeometry.rotateZ(Math.PI / 2);
+const pen = new THREE.Mesh(penGeometry, penMaterial);
+pen.position.set(-0.35, 0.83, 1.2);
+pen.rotation.y = 0.5;
+scene.add(pen);
+
+// ---------------------------------------------------------------- leather chairs
+// Chair is built facing local +z, then rotated to face the table
+function createChair(positionX, positionZ, facingAngle) {
+  const chair = new THREE.Group();
+
+  // Seat: 0.55 m wide cushion
+  const seatGeometry = makeUprightExtrusion(makeRoundedRectShape(0.55, 0.5, 0.06), 0.06, 0.02);
+  const seat = new THREE.Mesh(seatGeometry, leatherMaterial);
+  seat.position.y = 0.43;
+  chair.add(seat);
+
+  // Curved back: an arc-shaped plan outline extruded upward
+  const backShape = new THREE.Shape();
+  const sagMeters = 0.06;
+  const backHalfWidth = 0.26;
+  const arcStepCount = 16;
+  for (let step = 0; step <= arcStepCount; step++) {
+    const x = -backHalfWidth + (2 * backHalfWidth * step) / arcStepCount;
+    const y = sagMeters * (1 - (x / backHalfWidth) ** 2);
+    if (step === 0) backShape.moveTo(x, y); else backShape.lineTo(x, y);
+  }
+  for (let step = arcStepCount; step >= 0; step--) {
+    const x = -backHalfWidth + (2 * backHalfWidth * step) / arcStepCount;
+    const y = sagMeters * (1 - (x / backHalfWidth) ** 2) + 0.05;
+    backShape.lineTo(x, y);
+  }
+  const backGeometry = makeUprightExtrusion(backShape, 0.5, 0.012);
+  const backRest = new THREE.Mesh(backGeometry, leatherMaterial);
+  backRest.position.set(0, 0.52, -0.2);
+  backRest.rotation.x = -0.12;
+  chair.add(backRest);
+
+  // Swivel post: lathe profile with a flared base
+  const postProfile = [
+    new THREE.Vector2(0.001, 0.0), new THREE.Vector2(0.24, 0.0), new THREE.Vector2(0.24, 0.02),
+    new THREE.Vector2(0.06, 0.06), new THREE.Vector2(0.035, 0.1), new THREE.Vector2(0.035, 0.38),
+    new THREE.Vector2(0.06, 0.42), new THREE.Vector2(0.001, 0.42)
+  ];
+  const swivelPost = new THREE.Mesh(new THREE.LatheGeometry(postProfile, 24), frameMaterial);
+  chair.add(swivelPost);
+
+  chair.position.set(positionX, 0, positionZ);
+  chair.rotation.y = facingAngle;
+  scene.add(chair);
+}
+for (const chairZ of [1.0, -0.5]) {
+  createChair(0.85, chairZ, -Math.PI / 2);
+  createChair(-0.85, chairZ, Math.PI / 2);
+}
+createChair(0, -2.3, 0);
+
+// ---------------------------------------------------------------- wall clock
+// Numberless clock, 0.5 m across, at (2.5, 2.4, -3.9)
+const clockGroup = new THREE.Group();
+clockGroup.position.set(2.5, 2.4, -3.9);
+scene.add(clockGroup);
+
+const clockRimProfile = [
+  new THREE.Vector2(0.24, -0.02), new THREE.Vector2(0.26, -0.02), new THREE.Vector2(0.265, 0.0),
+  new THREE.Vector2(0.26, 0.025), new THREE.Vector2(0.24, 0.025), new THREE.Vector2(0.238, 0.0)
+];
+const clockRimGeometry = new THREE.LatheGeometry(clockRimProfile, 48);
+clockRimGeometry.rotateX(Math.PI / 2);
+clockGroup.add(new THREE.Mesh(clockRimGeometry, new THREE.MeshStandardMaterial({ color: 0x8a7a5a, metalness: 0.8, roughness: 0.35 })));
+
+const clockFace = new THREE.Mesh(new THREE.CircleGeometry(0.24, 48), new THREE.MeshStandardMaterial({ color: 0xe8e4d8, roughness: 0.7 }));
+clockFace.position.z = 0.0;
+clockGroup.add(clockFace);
+
+const clockBacking = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.1, 24), frameMaterial);
+clockBacking.rotation.x = Math.PI / 2;
+clockBacking.position.z = -0.05;
+clockGroup.add(clockBacking);
+
+// Twelve plain tick marks (no numbers)
+for (let tickIndex = 0; tickIndex < 12; tickIndex++) {
+  const tickAngle = (tickIndex / 12) * Math.PI * 2;
+  const tick = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.03, 0.004), frameMaterial);
+  tick.position.set(Math.sin(tickAngle) * 0.2, Math.cos(tickAngle) * 0.2, 0.004);
+  tick.rotation.z = -tickAngle;
+  clockGroup.add(tick);
+}
+
+// A beveled hand pointing up from its pivot
+function createClockHand(handLength, handWidth, zOffset) {
+  const handShape = new THREE.Shape();
+  handShape.moveTo(-handWidth / 2, -0.03);
+  handShape.lineTo(handWidth / 2, -0.03);
+  handShape.lineTo(handWidth / 4, handLength);
+  handShape.lineTo(-handWidth / 4, handLength);
+  const handGeometry = new THREE.ExtrudeGeometry(handShape, { depth: 0.004, bevelEnabled: true, bevelSize: 0.002, bevelThickness: 0.002, bevelSegments: 2 });
+  const hand = new THREE.Mesh(handGeometry, new THREE.MeshStandardMaterial({ color: 0x101114, roughness: 0.4 }));
+  hand.position.z = zOffset;
+  clockGroup.add(hand);
+  return hand;
+}
+const hourHand = createClockHand(0.12, 0.018, 0.008);
+const minuteHand = createClockHand(0.19, 0.012, 0.016);
+// Final-mood time: about 11:52
+hourHand.rotation.z = -THREE.MathUtils.degToRad(11 * 30 + 52 * 0.5);
+minuteHand.rotation.z = -THREE.MathUtils.degToRad(52 * 6);
+
+const secondHandPivot = new THREE.Group();
+secondHandPivot.position.z = 0.024;
+const secondHand = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.22, 0.002), new THREE.MeshBasicMaterial({ color: 0x9a2a22 }));
+secondHand.position.y = 0.08;
+secondHandPivot.add(secondHand);
+clockGroup.add(secondHandPivot);
+
+// ---------------------------------------------------------------- sky dome
+const skyUniforms = { cityGlow: { value: 0 } };
+const skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(500, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDirection; void main(){ vDirection = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform float cityGlow; varying vec3 vDirection;
+      float hash(vec3 p){ return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+      void main(){
+        vec3 skyTop = vec3(0.0392, 0.0549, 0.1412);      // 0x0a0e24
+        vec3 skyHorizon = vec3(0.1647, 0.1647, 0.3529);  // 0x2a2a5a
+        float height = clamp(vDirection.y, 0.0, 1.0);
+        vec3 color = mix(skyHorizon, skyTop, pow(height, 0.5));
+        color += vec3(1.0, 0.76, 0.48) * 0.05 * cityGlow * (1.0 - height);
+        float star = step(0.9985, hash(floor(vDirection * 260.0))) * smoothstep(0.1, 0.4, vDirection.y);
+        color += vec3(star) * 0.6;
+        gl_FragColor = vec4(color, 1.0);
+      }`
+  })
+);
+scene.add(skyDome);
+
+// ---------------------------------------------------------------- city skyline
+// Six beveled towers at z = -60 (base sunk to y = -30 so skyline tops sit in view)
+const CITY_Z = -60;
+const TOWER_BASE_Y = -30;
+const TOWER_WIDTH = 10;
+const TOWER_DEPTH = 9;
+const TOWER_BEVEL = 0.25;
+const towerXPositions = [-34, -20, -8, 6, 19, 33];
+const towerHeights = [40, 58, 90, 66, 78, 50];
+
+for (let towerIndex = 0; towerIndex < 6; towerIndex++) {
+  const towerGeometry = makeUprightExtrusion(makeRoundedRectShape(TOWER_WIDTH, TOWER_DEPTH, 0.3), towerHeights[towerIndex], TOWER_BEVEL);
+  const towerShaft = new THREE.Mesh(towerGeometry, towerMaterial);
+  towerShaft.position.set(towerXPositions[towerIndex], TOWER_BASE_Y, CITY_Z);
+  scene.add(towerShaft);
+}
+
+// Ground below the skyline
+const cityGround = new THREE.Mesh(new THREE.PlaneGeometry(600, 300), new THREE.MeshStandardMaterial({ color: 0x0c0e14, roughness: 1 }));
+cityGround.rotation.x = -Math.PI / 2;
+cityGround.position.set(0, TOWER_BASE_Y, -100);
+scene.add(cityGround);
+
+// Collect every 0.8 m grid cell on the tower fronts above y = -6, then pick 2000 at random
+const WINDOW_CELL_SIZE = 0.8;
+const WINDOW_GRID_BOTTOM_Y = -6;
+const WINDOW_COUNT = 2000;
+const allWindowCells = [];
+for (let towerIndex = 0; towerIndex < 6; towerIndex++) {
+  const towerTopY = TOWER_BASE_Y + towerHeights[towerIndex];
+  const rowCount = Math.floor((towerTopY - WINDOW_GRID_BOTTOM_Y) / WINDOW_CELL_SIZE) - 1;
+  const columnCount = Math.floor(TOWER_WIDTH / WINDOW_CELL_SIZE) - 1;
+  for (let row = 0; row < rowCount; row++) {
+    for (let column = 0; column < columnCount; column++) {
+      const cellX = towerXPositions[towerIndex] - (columnCount * WINDOW_CELL_SIZE) / 2 + (column + 0.5) * WINDOW_CELL_SIZE;
+      const cellY = WINDOW_GRID_BOTTOM_Y + (row + 0.5) * WINDOW_CELL_SIZE;
+      allWindowCells.push([cellX, cellY]);
+    }
+  }
+}
+allWindowCells.sort(() => Math.random() - 0.5);
+
+const windowGridMaterial = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+const windowGrid = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.5, 0.55), windowGridMaterial, WINDOW_COUNT);
+const windowFrontZ = CITY_Z + TOWER_DEPTH / 2 + TOWER_BEVEL + 0.03;
+const windowBaseBrightness = [];
+const windowDummy = new THREE.Object3D();
+const windowColor = new THREE.Color(0xffffff);
+for (let windowIndex = 0; windowIndex < WINDOW_COUNT; windowIndex++) {
+  const [cellX, cellY] = allWindowCells[windowIndex];
+  windowDummy.position.set(cellX, cellY, windowFrontZ);
+  windowDummy.updateMatrix();
+  windowGrid.setMatrixAt(windowIndex, windowDummy.matrix);
+  windowBaseBrightness.push(0.35 + Math.random() * 0.65);
+  windowGrid.setColorAt(windowIndex, windowColor.setScalar(windowBaseBrightness[windowIndex]));
+}
+windowGrid.frustumCulled = false;
+scene.add(windowGrid);
+
+// Pseudo random 0..1 value that stays constant between flips
+const hashNumber = (value) => { const s = Math.sin(value * 127.1) * 43758.5453; return s - Math.floor(s); };
+const TWINKLE_WINDOW_COUNT = 40;
+
+// ---------------------------------------------------------------- lights
+scene.add(new THREE.AmbientLight(0x14161c, 0.25));
+
+const cityGlowLight = new THREE.PointLight(0xffc27a, 20, 0, 2);
+cityGlowLight.position.set(0, 1.8, -3.5);
+scene.add(cityGlowLight);
+
+const ceilingLight = new THREE.RectAreaLight(0xfff0d8, 4, 3, 1.2);
+ceilingLight.position.set(0, ROOM_HEIGHT - 0.05, 0);
+ceilingLight.lookAt(0, 0, 0);
+scene.add(ceilingLight);
+
+// ---------------------------------------------------------------- dust motes
+// Instanced billboard quads drifting about 0.03 m per second
+const DUST_COUNT = 150;
+const dustQuad = new THREE.PlaneGeometry(1, 1);
+const dustGeometry = new THREE.InstancedBufferGeometry();
+dustGeometry.index = dustQuad.index;
+dustGeometry.setAttribute('position', dustQuad.attributes.position);
+dustGeometry.setAttribute('uv', dustQuad.attributes.uv);
+const dustOffsets = new Float32Array(DUST_COUNT * 3);
+const dustSeeds = new Float32Array(DUST_COUNT);
+for (let dustIndex = 0; dustIndex < DUST_COUNT; dustIndex++) {
+  dustOffsets[dustIndex * 3] = (Math.random() - 0.5) * 5;
+  dustOffsets[dustIndex * 3 + 1] = 0.3 + Math.random() * 2.9;
+  dustOffsets[dustIndex * 3 + 2] = -3.5 + Math.random() * 9.5;
+  dustSeeds[dustIndex] = Math.random();
+}
+dustGeometry.setAttribute('offset', new THREE.InstancedBufferAttribute(dustOffsets, 3));
+dustGeometry.setAttribute('seed', new THREE.InstancedBufferAttribute(dustSeeds, 1));
+dustGeometry.instanceCount = DUST_COUNT;
+const dustUniforms = { time: { value: 0 }, fogDensity: { value: 0.015 } };
+const dustMotes = new THREE.Mesh(dustGeometry, new THREE.ShaderMaterial({
+  uniforms: dustUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 offset; attribute float seed; uniform float time;
+    varying vec2 vUv; varying float vAlpha; varying float vDepth;
+    void main(){
+      vec3 drift = vec3(0.018, 0.022, 0.0) * time + 0.02 * vec3(sin(time * 0.4 + seed * 6.0), cos(time * 0.3 + seed * 9.0), sin(time * 0.5 + seed * 3.0));
+      vec4 viewPosition = modelViewMatrix * vec4(offset + drift, 1.0);
+      float size = 0.012 + 0.012 * fract(seed * 13.0);
+      viewPosition.xy += position.xy * size;
+      vUv = uv;
+      vDepth = -viewPosition.z;
+      vAlpha = smoothstep(0.3, 1.5, vDepth) * (0.4 + 0.6 * fract(seed * 7.0));
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `
+    uniform float fogDensity; varying vec2 vUv; varying float vAlpha; varying float vDepth;
+    void main(){
+      float softEdge = 1.0 - smoothstep(0.0, 1.0, length(vUv - 0.5) * 2.0);
+      float fogFactor = exp(-pow(fogDensity * vDepth, 2.0));
+      gl_FragColor = vec4(vec3(1.0, 0.85, 0.6), softEdge * vAlpha * 0.5 * fogFactor);
+    }`
+}));
+dustMotes.frustumCulled = false;
+scene.add(dustMotes);
+
+// ---------------------------------------------------------------- depth of field helpers
+// The glass and dust must not write depth, so the focus follows the real objects behind them
+const originalDepthOfFieldRender = depthOfFieldPass.render.bind(depthOfFieldPass);
+depthOfFieldPass.render = (...renderArguments) => {
+  windowGlass.visible = false;
+  dustMotes.visible = false;
+  originalDepthOfFieldRender(...renderArguments);
+  windowGlass.visible = true;
+  dustMotes.visible = true;
+};
+const foldersPoint = new THREE.Vector3(-0.35, 0.82, 1.2);
+const skylinePoint = new THREE.Vector3(0, 10, CITY_Z);
+
+// ---------------------------------------------------------------- camera path
+// Start, 7 s keyframe, end: a push in with a slight arc and a 0.25 m rise
+const cameraPositionPath = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.4, 0.95, 5.5), new THREE.Vector3(0.2, 1.0, 3), new THREE.Vector3(-0.3, 1.2, 0.8)
+]);
+const cameraLookPath = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 1.2, -2), new THREE.Vector3(0, 1.5, -4), new THREE.Vector3(0, 2.0, -6)
+]);
+const cameraPosition = new THREE.Vector3();
+const cameraLookTarget = new THREE.Vector3();
+
+// ---------------------------------------------------------------- animation loop
+const startMilliseconds = performance.now();
+const windowTintColor = new THREE.Color();
+
+function renderFrame() {
+  requestAnimationFrame(renderFrame);
+
+  const elapsedSeconds = (performance.now() - startMilliseconds) / 1000;
+  const clockSeconds = elapsedSeconds % DURATION_SECONDS;
+  const progress = clockSeconds / DURATION_SECONDS;
+  const storySeconds = storyTimeFromClock(clockSeconds);
+
+  // Camera: smooth ease-in and ease-out along both curves, with a tiny handheld sway and no roll
+  const easedProgress = smoothstep01(progress);
+  cameraPositionPath.getPoint(easedProgress, cameraPosition);
+  cameraLookPath.getPoint(easedProgress, cameraLookTarget);
+  cameraPosition.x += Math.sin(elapsedSeconds * 0.7) * 0.004;
+  cameraPosition.y += Math.sin(elapsedSeconds * 0.9 + 1.0) * 0.003;
+  camera.position.copy(cameraPosition);
+  camera.lookAt(cameraLookTarget);
+  camera.updateMatrixWorld();
+
+  // Depth of field: folders first, then the skyline from story second 9
+  const focusShift = smoothstep01((storySeconds - 9) / 1.5);
+  const folderDistance = camera.position.distanceTo(foldersPoint);
+  const skylineDistance = camera.position.distanceTo(skylinePoint);
+  depthOfFieldPass.uniforms['focus'].value = THREE.MathUtils.lerp(folderDistance, skylineDistance, focusShift);
+
+  // The room lights dim 30 percent while the city glow brightens
+  roomDimAmount = 0.3 * progress;
+  ceilingLight.intensity = 4 * (1 - roomDimAmount);
+  cityGlowLight.intensity = 20 + 12 * progress;
+  windowGridMaterial.color.setScalar(0.8 + 0.6 * progress);
+  skyUniforms.cityGlow.value = progress;
+
+  // 40 window instances twinkle on and off, holding each state for about 0.4 s
+  for (let twinkleIndex = 0; twinkleIndex < TWINKLE_WINDOW_COUNT; twinkleIndex++) {
+    const holdStep = Math.floor(elapsedSeconds * 2.5 + twinkleIndex * 0.37);
+    const isOn = hashNumber(holdStep + twinkleIndex * 13.1) > 0.5;
+    windowTintColor.setScalar(isOn ? windowBaseBrightness[twinkleIndex] : 0.03);
+    windowGrid.setColorAt(twinkleIndex, windowTintColor);
+  }
+  windowGrid.instanceColor.needsUpdate = true;
+
+  // The pen gleams in a short pulse every few seconds
+  const gleamPulse = Math.pow(Math.max(0, Math.sin(elapsedSeconds * 1.6)), 10);
+  penMaterial.emissiveIntensity = gleamPulse * 0.8;
+
+  // Second hand: 360 degrees in 60 seconds
+  secondHandPivot.rotation.z = -(elapsedSeconds / 60) * Math.PI * 2;
+
+  dustUniforms.time.value = elapsedSeconds;
+  gradePass.uniforms.time.value = elapsedSeconds;
+
+  // Fade in from black at the start and out to black at the end
+  gradePass.uniforms.fade.value = smoothstep01(clockSeconds / 0.7) * smoothstep01((DURATION_SECONDS - clockSeconds) / 0.8);
+
+  composer.render();
+}
+let roomDimAmount = 0;
+renderFrame();
+</script>
+</body>
+</html>

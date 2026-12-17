@@ -42,8 +42,8 @@ export default function SkillOutputs({ docName, orientation, skillOutputs }: Ski
           </button>
         ))}
       </div>
-      {/* Open at first, click "output" to collapse it like the logs */}
-      <details open>
+      {/* Closed at first, click "output" to see it */}
+      <details>
         <summary>output</summary>
         <div className="markdown-box">
           {openFileExists ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdownText}</ReactMarkdown> : <p>Not made yet.</p>}

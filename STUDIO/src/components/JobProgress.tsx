@@ -28,7 +28,8 @@ export default function JobProgress({ job, doneCount = 0, totalCount = 0 }: JobP
       {job && (
         <div>
           <span className={"job-status job-status-" + job.status}>{job.status}</span>
-          <details open={job.status === "running"}>
+          {/* Closed at first, click "log" to see it */}
+          <details>
             <summary>log</summary>
             <pre className="job-log">{job.logLines.slice(-40).join("\n")}</pre>
           </details>

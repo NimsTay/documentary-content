@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Coach's office at dusk</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------------------------------------------------------------
+// PLAN
+// Shot: one slow push-in, 0 to 11.92 s (the 13 s brief is scaled to fit)
+// Camera: start low on the desk, keyframe near the contract, end looking up at the window
+// Time of day: dusk, sky slowly darkens
+// Hero effect: depth of field on the contract, then it shifts to the stadium
+// Payoff: the 20 stadium lamps turn on in a wave from 8 s (scaled)
+// ---------------------------------------------------------------
+
+const DURATION = 11.92;
+const timeScale = DURATION / 13;          // brief times are written for 13 s
+const lampWaveStart = 8 * timeScale;      // when the first stadium lamp lights
+const lampWaveSpread = 2.5 * timeScale;   // time between first and last lamp
+const lampFadeTime = 0.6 * timeScale;     // time one lamp takes to reach full glow
+const DEG = Math.PI / 180;
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.28;   // low because the desk lamp is very strong at 14 candela
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x3a2a30, 0.008);
+
+// small reflection environment so metals have something to reflect
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// 50 mm lens, vertical field of view 27 degrees
+const camera = new THREE.PerspectiveCamera(27, 16 / 9, 0.1, 400);
+
+// ---------- helpers ----------
+// standard material with a low reflection strength
+function makeMaterial(color, roughness, metalness = 0) {
+  return new THREE.MeshStandardMaterial({ color, roughness, metalness, envMapIntensity: 0.25 });
+}
+
+// add a mesh to a parent at a position
+function addMesh(parent, geometry, material, x, y, z, castShadow = true) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = castShadow;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+// lathe geometry from a list of [radius, height] pairs
+function makeLathe(radiusHeightPairs, segments = 24) {
+  const points = radiusHeightPairs.map(pair => new THREE.Vector2(pair[0], pair[1]));
+  return new THREE.LatheGeometry(points, segments);
+}
+
+// smooth 0 to 1 ramp between two times
+function ramp(edge0, edge1, value) {
+  return THREE.MathUtils.smoothstep(value, edge0, edge1);
+}
+
+// ---------- sky dome ----------
+const skyUniforms = {
+  topColor: { value: new THREE.Color(0x2a2a5a) },
+  horizonColor: { value: new THREE.Color(0xe08a50) },
+  brightness: { value: 3.4 },   // compensates for the low exposure
+  darken: { value: 0 }
+};
+const skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(300, 32, 16),
+  new THREE.ShaderMaterial({
+    uniforms: skyUniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vDirection;
+      void main() {
+        vDirection = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 topColor; uniform vec3 horizonColor; uniform float brightness; uniform float darken;
+      varying vec3 vDirection;
+      void main() {
+        float height = clamp(vDirection.y, 0.0, 1.0);
+        vec3 color = mix(horizonColor, topColor, pow(height, 0.45));
+        color *= (1.0 - 0.35 * darken) * brightness;
+        gl_FragColor = vec4(color, 1.0);
+      }`
+  })
+);
+skyDome.renderOrder = -1;
+scene.add(skyDome);
+
+// ---------- lights ----------
+scene.add(new THREE.AmbientLight(0x2a2020, 0.3));
+
+// desk lamp
+const deskLampLight = new THREE.PointLight(0xffd9a0, 14, 0, 2);
+deskLampLight.position.set(-0.6, 1.2, 0.2);
+deskLampLight.castShadow = true;
+deskLampLight.shadow.mapSize.set(1024, 1024);
+deskLampLight.shadow.bias = -0.0008;
+scene.add(deskLampLight);
+
+// cool-warm dusk fill coming through the window
+const windowFillLight = new THREE.DirectionalLight(0xe08a50, 3);
+windowFillLight.position.set(0, 2, -6);
+windowFillLight.target.position.set(0, 0.8, 0);
+scene.add(windowFillLight, windowFillLight.target);
+
+// ---------- room: floor, ceiling, walls with a window hole ----------
+const room = new THREE.Group();
+scene.add(room);
+const floorMaterial = makeMaterial(0x2b2118, 0.6);
+const wallMaterial = makeMaterial(0x6b5a50, 0.9);
+addMesh(room, new THREE.BoxGeometry(8, 0.1, 6.4), floorMaterial, 0, -0.05, 0.7, false);
+addMesh(room, new THREE.BoxGeometry(8, 0.1, 6.4), wallMaterial, 0, 3.25, 0.7, false);
+addMesh(room, new THREE.BoxGeometry(0.1, 3.2, 6.4), wallMaterial, -4, 1.6, 0.7, false);
+addMesh(room, new THREE.BoxGeometry(0.1, 3.2, 6.4), wallMaterial, 4, 1.6, 0.7, false);
+// back wall pieces around the 3.0 x 2.0 window (window centre y = 1.6)
+addMesh(room, new THREE.BoxGeometry(2.5, 3.2, 0.1), wallMaterial, -2.75, 1.6, -2.5, false);
+addMesh(room, new THREE.BoxGeometry(2.5, 3.2, 0.1), wallMaterial, 2.75, 1.6, -2.5, false);
+addMesh(room, new THREE.BoxGeometry(3, 0.6, 0.1), wallMaterial, 0, 0.3, -2.5, false);
+addMesh(room, new THREE.BoxGeometry(3, 0.6, 0.1), wallMaterial, 0, 2.9, -2.5, false);
+
+// window frame and glass
+const frameMaterial = makeMaterial(0x1c1612, 0.5);
+addMesh(room, new THREE.BoxGeometry(3.1, 0.05, 0.08), frameMaterial, 0, 0.6, -2.5, false);
+addMesh(room, new THREE.BoxGeometry(3.1, 0.05, 0.08), frameMaterial, 0, 2.6, -2.5, false);
+addMesh(room, new THREE.BoxGeometry(0.05, 2, 0.08), frameMaterial, -1.5, 1.6, -2.5, false);
+addMesh(room, new THREE.BoxGeometry(0.05, 2, 0.08), frameMaterial, 1.5, 1.6, -2.5, false);
+addMesh(room, new THREE.BoxGeometry(0.04, 2, 0.06), frameMaterial, 0, 1.6, -2.5, false);
+const windowGlass = new THREE.Mesh(
+  new THREE.PlaneGeometry(3, 2),
+  new THREE.MeshPhysicalMaterial({ color: 0xffffff, transmission: 0.9, roughness: 0.02, thickness: 0.02, ior: 1.45 })
+);
+windowGlass.position.set(0, 1.6, -2.52);
+scene.add(windowGlass);
+
+// ---------- outside: ground and the stadium rim ----------
+const outsideGround = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), makeMaterial(0x1f2a22, 1));
+outsideGround.rotation.x = -Math.PI / 2;
+outsideGround.position.set(0, -0.02, -300);
+scene.add(outsideGround);
+
+const stadium = new THREE.Group();
+stadium.position.set(0, 0, -80);
+scene.add(stadium);
+// a lathe ring of stands, 40 m wide
+const standsMaterial = makeMaterial(0x2a2a35, 0.9);
+standsMaterial.side = THREE.DoubleSide;
+stadium.add(new THREE.Mesh(
+  makeLathe([[0, 0.2], [14, 0.2], [15, 0.6], [19, 7], [20, 8], [20.4, 8], [20.4, 7.6]], 64),
+  standsMaterial
+));
+
+// 20 lamp discs on masts along the near side of the rim, each with its own material so it can light up alone
+const stadiumLampMaterials = [];
+for (let i = 0; i < 20; i++) {
+  const angleAroundRim = THREE.MathUtils.lerp(-80, 80, i / 19) * DEG;
+  const lampX = 20 * Math.sin(angleAroundRim);
+  const lampZ = 20 * Math.cos(angleAroundRim);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.4, 6), standsMaterial);
+  mast.position.set(lampX, 9.2, lampZ);
+  stadium.add(mast);
+  const lampMaterial = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xfff0d0, emissiveIntensity: 0 });
+  stadiumLampMaterials.push(lampMaterial);
+  const lampDisc = new THREE.Mesh(new THREE.CircleGeometry(1.2, 20), lampMaterial);
+  lampDisc.position.set(lampX, 10.6, lampZ);
+  stadium.add(lampDisc);
+  lampDisc.lookAt(0, 1.2, 0);   // face the office
+}
+
+// ---------- desk ----------
+const desk = new THREE.Group();
+scene.add(desk);
+const oakMaterial = makeMaterial(0x5a3a22, 0.35);
+const brassMaterial = makeMaterial(0xb08d3c, 0.3, 1);
+
+// beveled top, 1.8 x 0.9 m, top surface at 0.76 m
+const deskTopShape = new THREE.Shape();
+deskTopShape.moveTo(-0.9, -0.45);
+deskTopShape.lineTo(0.9, -0.45);
+deskTopShape.lineTo(0.9, 0.45);
+deskTopShape.lineTo(-0.9, 0.45);
+deskTopShape.lineTo(-0.9, -0.45);
+const deskTopGeometry = new THREE.ExtrudeGeometry(deskTopShape, {
+  depth: 0.04, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.01, bevelSegments: 2
+});
+deskTopGeometry.rotateX(-Math.PI / 2);
+addMesh(desk, deskTopGeometry, oakMaterial, 0, 0.71, 0);
+
+// four turned legs
+const turnedLegGeometry = makeLathe([[0.03, 0], [0.04, 0.05], [0.025, 0.1], [0.045, 0.2], [0.03, 0.3], [0.03, 0.4], [0.05, 0.5], [0.03, 0.62], [0.04, 0.71]]);
+for (const legX of [-0.8, 0.8]) {
+  for (const legZ of [-0.38, 0.38]) {
+    addMesh(desk, turnedLegGeometry, oakMaterial, legX, 0, legZ);
+  }
+}
+
+// apron under the top, two drawer fronts and brass handle tubes
+addMesh(desk, new THREE.BoxGeometry(1.56, 0.18, 0.8), oakMaterial, 0, 0.62, 0);
+const drawerFrontMaterial = makeMaterial(0x6a4528, 0.4);
+const handleTubeGeometry = new THREE.CylinderGeometry(0.008, 0.008, 0.14, 12);
+handleTubeGeometry.rotateZ(Math.PI / 2);
+for (const drawerX of [-0.4, 0.4]) {
+  addMesh(desk, new THREE.BoxGeometry(0.6, 0.13, 0.02), drawerFrontMaterial, drawerX, 0.62, 0.41);
+  addMesh(desk, handleTubeGeometry, brassMaterial, drawerX, 0.62, 0.435);
+}
+
+// ---------- desk lamp (the model of the point light) ----------
+const lampBase = makeLathe([[0, 0], [0.07, 0], [0.07, 0.015], [0.015, 0.03], [0.012, 0.4]]);
+addMesh(desk, lampBase, makeMaterial(0x2a4a3a, 0.4, 0.6), -0.6, 0.76, 0.2, false);
+const lampShadeGeometry = makeLathe([[0.04, 0], [0.13, -0.12], [0.135, -0.12], [0.05, 0.02]]);
+const lampShadeMaterial = makeMaterial(0x2a4a3a, 0.4, 0.6);
+lampShadeMaterial.side = THREE.DoubleSide;
+addMesh(desk, lampShadeGeometry, lampShadeMaterial, -0.6, 1.3, 0.2, false);
+const lampBulb = new THREE.Mesh(
+  new THREE.SphereGeometry(0.03, 12, 12),
+  new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffd9a0, emissiveIntensity: 4 })
+);
+lampBulb.position.set(-0.6, 1.2, 0.2);
+scene.add(lampBulb);
+
+// ---------- contract, spine and pen ----------
+const deskSurfaceY = 0.76;
+const contract = new THREE.Group();
+contract.position.set(-0.3, deskSurfaceY, 0.1);
+scene.add(contract);
+addMesh(contract, new THREE.BoxGeometry(0.3, 0.05, 0.22), makeMaterial(0xf4f0e6, 0.8), 0, 0.025, 0);
+addMesh(contract, new THREE.BoxGeometry(0.025, 0.054, 0.222), makeMaterial(0x0a0a0a, 0.5), -0.1375, 0.025, 0);
+// top page with grey bars that suggest lines of writing (no readable text)
+const pageCanvas = document.createElement('canvas');
+pageCanvas.width = 256; pageCanvas.height = 192;
+const pageContext = pageCanvas.getContext('2d');
+pageContext.fillStyle = '#f4f0e6';
+pageContext.fillRect(0, 0, 256, 192);
+pageContext.fillStyle = '#9a958a';
+for (let lineIndex = 0; lineIndex < 12; lineIndex++) {
+  pageContext.fillRect(24, 20 + lineIndex * 13, 200 - (lineIndex % 4) * 25, 4);
+}
+const topPage = new THREE.Mesh(new THREE.PlaneGeometry(0.27, 0.2), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(pageCanvas), roughness: 0.8, envMapIntensity: 0.2 }));
+topPage.rotation.x = -Math.PI / 2;
+topPage.position.set(0.012, 0.0505, 0);
+topPage.receiveShadow = true;
+contract.add(topPage);
+
+// pen: a lathe lying on the contract, 0.14 m long
+const penGeometry = makeLathe([[0, -0.07], [0.003, -0.068], [0.006, -0.05], [0.006, 0.04], [0.004, 0.06], [0.0015, 0.07], [0, 0.07]], 16);
+penGeometry.rotateZ(Math.PI / 2);
+const pen = addMesh(contract, penGeometry, makeMaterial(0x1a1a1e, 0.3, 0.6), 0.02, 0.058, 0.01);
+pen.rotation.y = 0.6;
+
+// ---------- whistle and lanyard ----------
+const whistleGroup = new THREE.Group();
+whistleGroup.position.set(0.4, deskSurfaceY, 0.1);
+scene.add(whistleGroup);
+const whistleMaterial = makeMaterial(0xcfd3d8, 0.2, 1);
+whistleMaterial.side = THREE.DoubleSide;
+// hollow barrel (open ends make the hole), 0.06 m long, then squashed and tapered
+const whistleGeometry = makeLathe([[0.008, -0.03], [0.014, -0.02], [0.014, 0.01], [0.011, 0.03], [0.009, 0.03], [0.012, 0.01], [0.012, -0.02], [0.006, -0.03]], 20);
+const whistlePositions = whistleGeometry.attributes.position;
+for (let i = 0; i < whistlePositions.count; i++) {
+  whistlePositions.setX(i, whistlePositions.getX(i) * 1.25);                       // oval cross section
+  whistlePositions.setZ(i, whistlePositions.getZ(i) * (0.8 + 0.2 * (whistlePositions.getY(i) + 0.03) / 0.06));
+}
+whistleGeometry.computeVertexNormals();
+whistleGeometry.rotateZ(Math.PI / 2);
+addMesh(whistleGroup, whistleGeometry, whistleMaterial, 0, 0.016, 0);
+const whistleRing = new THREE.TorusGeometry(0.008, 0.002, 8, 16);
+addMesh(whistleGroup, whistleRing, whistleMaterial, 0.032, 0.016, 0);
+
+// lanyard tube drapes over the front edge of the desk and swings 0.01 m
+const lanyardPivot = new THREE.Group();
+lanyardPivot.position.set(0.04, 0.016, 0);
+whistleGroup.add(lanyardPivot);
+const lanyardCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.03, -0.008, 0.12), new THREE.Vector3(0.02, -0.01, 0.25),
+  new THREE.Vector3(0.02, -0.012, 0.35), new THREE.Vector3(0.02, -0.06, 0.38), new THREE.Vector3(0.02, -0.25, 0.39)
+]);
+addMesh(lanyardPivot, new THREE.TubeGeometry(lanyardCurve, 40, 0.004, 8), makeMaterial(0x7a1f1f, 0.7), 0, 0, 0);
+
+// ---------- football ----------
+const footballCanvas = document.createElement('canvas');
+footballCanvas.width = 16; footballCanvas.height = 256;
+const footballContext = footballCanvas.getContext('2d');
+footballContext.fillStyle = '#7a4a28';
+footballContext.fillRect(0, 0, 16, 256);
+footballContext.fillStyle = '#f2f2f0';   // white painted bands
+footballContext.fillRect(0, 72, 16, 9);
+footballContext.fillRect(0, 175, 16, 9);
+const footballGroup = new THREE.Group();
+footballGroup.position.set(0.7, deskSurfaceY + 0.085, 0);
+footballGroup.rotation.y = 0.35;
+scene.add(footballGroup);
+const footballBall = addMesh(footballGroup, new THREE.SphereGeometry(1, 32, 24),
+  new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(footballCanvas), roughness: 0.6, envMapIntensity: 0.2 }), 0, 0, 0);
+footballBall.scale.set(0.085, 0.14, 0.085);   // 0.28 m long
+footballBall.rotation.z = Math.PI / 2;
+// white laces on top
+const laceMaterial = makeMaterial(0xf2f2f0, 0.7);
+addMesh(footballGroup, new THREE.BoxGeometry(0.1, 0.004, 0.004), laceMaterial, 0, 0.0855, 0);
+for (let laceIndex = -2; laceIndex <= 2; laceIndex++) {
+  addMesh(footballGroup, new THREE.BoxGeometry(0.004, 0.004, 0.024), laceMaterial, laceIndex * 0.02, 0.0855, 0);
+}
+
+// ---------- leather chair ----------
+const chair = new THREE.Group();
+chair.position.set(0.2, 0, -1.0);
+scene.add(chair);
+const chairLeatherMaterial = makeMaterial(0x1f1a16, 0.45);
+addMesh(chair, new THREE.BoxGeometry(0.7, 0.1, 0.65), chairLeatherMaterial, 0, 0.5, 0);
+// curved back: a curved strip drawn in the floor plane, extruded upward
+const backShape = new THREE.Shape();
+const backFrontPoints = [];
+for (let step = 0; step <= 10; step++) {
+  const x = -0.35 + step * 0.07;
+  backFrontPoints.push(new THREE.Vector2(x, -1.5 * x * x));
+}
+backShape.moveTo(backFrontPoints[0].x, backFrontPoints[0].y);
+backFrontPoints.forEach(point => backShape.lineTo(point.x, point.y));
+for (let step = backFrontPoints.length - 1; step >= 0; step--) {
+  backShape.lineTo(backFrontPoints[step].x, backFrontPoints[step].y + 0.07);
+}
+const chairBackGeometry = new THREE.ExtrudeGeometry(backShape, { depth: 0.7, bevelEnabled: false });
+chairBackGeometry.rotateX(-Math.PI / 2);
+addMesh(chair, chairBackGeometry, chairLeatherMaterial, 0, 0.55, -0.3);
+// lathe posts: four legs and two back posts
+const chairLegGeometry = makeLathe([[0.03, 0], [0.02, 0.1], [0.025, 0.25], [0.02, 0.45]], 12);
+for (const legX of [-0.3, 0.3]) {
+  for (const legZ of [-0.27, 0.27]) {
+    addMesh(chair, chairLegGeometry, chairLeatherMaterial, legX, 0, legZ);
+  }
+}
+const chairBackPostGeometry = makeLathe([[0.02, 0], [0.015, 0.3], [0.02, 0.7]], 12);
+for (const postX of [-0.36, 0.36]) {
+  addMesh(chair, chairBackPostGeometry, chairLeatherMaterial, postX, 0.55, -0.3 - 1.5 * postX * postX + 0.1);
+}
+
+// ---------- bookshelf with books and 3 trophies ----------
+const bookshelf = new THREE.Group();
+bookshelf.position.set(-2.5, 0, -2.3);
+scene.add(bookshelf);
+const shelfMaterial = makeMaterial(0x3b2a1e, 0.5);
+addMesh(bookshelf, new THREE.BoxGeometry(0.03, 2, 0.3), shelfMaterial, -0.585, 1, 0);
+addMesh(bookshelf, new THREE.BoxGeometry(0.03, 2, 0.3), shelfMaterial, 0.585, 1, 0);
+addMesh(bookshelf, new THREE.BoxGeometry(1.2, 2, 0.02), shelfMaterial, 0, 1, -0.14);
+const shelfHeights = [0.05, 0.55, 1.0, 1.45, 1.985];
+for (const shelfHeight of shelfHeights) {
+  addMesh(bookshelf, new THREE.BoxGeometry(1.2, 0.03, 0.3), shelfMaterial, 0, shelfHeight, 0);
+}
+// a row of books on the two lower shelves
+const bookColors = [0x5a2a2a, 0x2a3a5a, 0x3a4a2a, 0x6a5a3a, 0x3a2a4a];
+for (const shelfHeight of [0.05, 0.55]) {
+  let bookX = -0.5;
+  for (let bookIndex = 0; bookIndex < 14; bookIndex++) {
+    const bookWidth = 0.035 + 0.02 * ((bookIndex * 7) % 3);
+    const bookHeight = 0.26 + 0.08 * ((bookIndex * 5) % 4) / 3;
+    addMesh(bookshelf, new THREE.BoxGeometry(bookWidth, bookHeight, 0.2), makeMaterial(bookColors[bookIndex % 5], 0.7),
+      bookX + bookWidth / 2, shelfHeight + 0.015 + bookHeight / 2, 0);
+    bookX += bookWidth + 0.005;
+  }
+}
+// trophies: gold lathe cups
+const trophyGeometry = makeLathe([[0, 0], [0.045, 0], [0.045, 0.015], [0.012, 0.03], [0.012, 0.07], [0.03, 0.1], [0.045, 0.16], [0.04, 0.16], [0.025, 0.11], [0, 0.1]], 20);
+const trophyMaterial = makeMaterial(0xd4af37, 0.3, 1);
+trophyMaterial.side = THREE.DoubleSide;
+addMesh(bookshelf, trophyGeometry, trophyMaterial, -0.3, 1.015, 0);
+addMesh(bookshelf, trophyGeometry, trophyMaterial, 0.15, 1.015, 0);
+addMesh(bookshelf, trophyGeometry, trophyMaterial, -0.1, 1.465, 0);
+
+// ---------- dust drifting in the lamp beam (billboard quads) ----------
+const dustCount = 160;
+const dustBox = { min: new THREE.Vector3(-1.1, 0.8, -0.3), size: new THREE.Vector3(1.8, 0.8, 1.2) };
+const dustQuad = new THREE.PlaneGeometry(1, 1);
+const dustGeometry = new THREE.InstancedBufferGeometry();
+dustGeometry.index = dustQuad.index;
+dustGeometry.setAttribute('position', dustQuad.attributes.position);
+dustGeometry.setAttribute('uv', dustQuad.attributes.uv);
+const dustStarts = new Float32Array(dustCount * 3);
+const dustDirections = new Float32Array(dustCount * 3);
+const dustSizes = new Float32Array(dustCount);
+for (let i = 0; i < dustCount; i++) {
+  dustStarts.set([dustBox.min.x + Math.random() * dustBox.size.x, dustBox.min.y + Math.random() * dustBox.size.y, dustBox.min.z + Math.random() * dustBox.size.z], i * 3);
+  const direction = new THREE.Vector3(Math.random() - 0.5, Math.random() * 0.6 + 0.2, Math.random() - 0.5).normalize();
+  dustDirections.set([direction.x, direction.y, direction.z], i * 3);
+  dustSizes[i] = 0.004 + Math.random() * 0.006;
+}
+dustGeometry.setAttribute('dustStart', new THREE.InstancedBufferAttribute(dustStarts, 3));
+dustGeometry.setAttribute('dustDirection', new THREE.InstancedBufferAttribute(dustDirections, 3));
+dustGeometry.setAttribute('dustSize', new THREE.InstancedBufferAttribute(dustSizes, 1));
+dustGeometry.instanceCount = dustCount;
+const dustMaterial = new THREE.ShaderMaterial({
+  uniforms: { time: { value: 0 }, boxMin: { value: dustBox.min }, boxSize: { value: dustBox.size }, lampPosition: { value: new THREE.Vector3(-0.6, 1.2, 0.2) } },
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 dustStart; attribute vec3 dustDirection; attribute float dustSize;
+    uniform float time; uniform vec3 boxMin; uniform vec3 boxSize; uniform vec3 lampPosition;
+    varying vec2 vUv; varying float vBrightness;
+    void main() {
+      vec3 moved = dustStart + dustDirection * 0.03 * time;       // drift at 0.03 m per second
+      vec3 worldPosition = boxMin + mod(moved - boxMin, boxSize);  // wrap inside the beam box
+      vec4 viewPosition = viewMatrix * vec4(worldPosition, 1.0);
+      vBrightness = clamp(1.5 - length(worldPosition - lampPosition), 0.0, 1.0) * smoothstep(0.3, 1.0, -viewPosition.z);
+      viewPosition.xy += position.xy * dustSize;
+      vUv = uv;
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `
+    varying vec2 vUv; varying float vBrightness;
+    void main() {
+      float softCircle = smoothstep(0.5, 0.0, length(vUv - 0.5));
+      gl_FragColor = vec4(vec3(3.0, 2.5, 1.7), softCircle * vBrightness * 0.5);
+    }`
+});
+const dust = new THREE.Mesh(dustGeometry, dustMaterial);
+dust.frustumCulled = false;
+scene.add(dust);
+
+// ---------- post processing ----------
+const composerTarget = new THREE.WebGLRenderTarget(1920, 1080, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+const bokehPass = new BokehPass(scene, camera, { focus: 1.5, aperture: 0.003, maxblur: 0.008 });
+// the glass and dust must not be drawn into the depth image, or the stadium would read as 3 m away
+const bokehRender = bokehPass.render.bind(bokehPass);
+bokehPass.render = (...args) => {
+  windowGlass.visible = false; dust.visible = false;
+  bokehRender(...args);
+  windowGlass.visible = true; dust.visible = true;
+};
+composer.addPass(bokehPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1920, 1080), 0.3, 0.4, 1.5);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// grade pass: vignette, film grain and a fade in at the start
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, fade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float time; uniform float fade; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float vignette = smoothstep(0.95, 0.35, length(vUv - 0.5));
+      color *= mix(0.7, 1.0, vignette);
+      color += (hash(vUv * 1000.0 + time) - 0.5) * 0.03;
+      gl_FragColor = vec4(color * fade, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- 16:9 canvas centred on screen ----------
+function resizeToSixteenByNine() {
+  let canvasWidth = window.innerWidth;
+  let canvasHeight = canvasWidth * 9 / 16;
+  if (canvasHeight > window.innerHeight) {
+    canvasHeight = window.innerHeight;
+    canvasWidth = canvasHeight * 16 / 9;
+  }
+  renderer.setSize(canvasWidth, canvasHeight);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(canvasWidth, canvasHeight);
+  camera.aspect = 16 / 9;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resizeToSixteenByNine);
+resizeToSixteenByNine();
+
+// ---------- camera path ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.6, 1.2, 2.4), new THREE.Vector3(-0.2, 1.05, 1.5), new THREE.Vector3(0.3, 1.2, 0.8)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.2, 0.8, 0), new THREE.Vector3(0, 0.85, 0), new THREE.Vector3(0, 1.5, -3)
+]);
+const contractWorldPosition = new THREE.Vector3(-0.3, 0.8, 0.1);
+const stadiumWorldPosition = new THREE.Vector3(0, 6, -80);
+const lookTarget = new THREE.Vector3();
+
+// ---------- master clock: everything derives from t ----------
+const startTimeMs = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const t = ((performance.now() - startTimeMs) / 1000) % DURATION;
+  const progress = t / DURATION;
+
+  // smooth ease in and out of the whole move
+  const easedProgress = THREE.MathUtils.lerp(progress, progress * progress * (3 - 2 * progress), 0.7);
+  camera.position.copy(cameraPositionCurve.getPoint(easedProgress));
+  lookTarget.copy(cameraLookCurve.getPoint(easedProgress));
+  // tiny handheld sway, no roll
+  camera.position.x += 0.004 * Math.sin(t * 1.3);
+  camera.position.y += 0.003 * Math.sin(t * 1.7 + 1);
+  camera.lookAt(lookTarget);
+
+  // depth of field: contract first, then the stadium from 8 s
+  const focusShift = ramp(lampWaveStart - 0.3, lampWaveStart + 0.7, t);
+  const contractDistance = camera.position.distanceTo(contractWorldPosition);
+  const stadiumDistance = camera.position.distanceTo(stadiumWorldPosition);
+  const focusDistance = Math.exp(THREE.MathUtils.lerp(Math.log(contractDistance), Math.log(stadiumDistance), focusShift));
+  bokehPass.uniforms.focus.value = focusDistance;
+  bokehPass.uniforms.aperture.value = 0.004 / focusDistance;
+
+  // dusk deepens slowly
+  skyUniforms.darken.value = progress;
+  windowFillLight.intensity = 3 * (1 - 0.4 * progress);
+
+  // stadium lamps turn on in a wave
+  for (let i = 0; i < 20; i++) {
+    const lampStartTime = lampWaveStart + (i / 19) * lampWaveSpread;
+    stadiumLampMaterials[i].emissiveIntensity = 5 * ramp(lampStartTime, lampStartTime + lampFadeTime, t);
+  }
+  // glow rises only on the payoff beat
+  bloomPass.strength = 0.3 + 0.35 * ramp(lampWaveStart, lampWaveStart + lampWaveSpread, t);
+
+  // small motions
+  lanyardPivot.rotation.y = 0.032 * Math.sin(t * 1.6);          // about 0.01 m at the tail
+  chair.rotation.y = Math.PI + 40 * DEG + 5 * DEG * easedProgress;  // faces the window, turns 5 degrees
+  dustMaterial.uniforms.time.value = t;
+
+  // sky follows the camera
+  skyDome.position.copy(camera.position);
+
+  gradePass.uniforms.time.value = t;
+  gradePass.uniforms.fade.value = ramp(0, 0.6, t);
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

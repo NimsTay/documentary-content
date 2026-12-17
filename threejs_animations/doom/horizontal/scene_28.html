@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Collapsed temple</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------------------------------------------------------------------------
+// PLAN
+// One continuous shot, 15.6 s (the 20 s camera keys are stretched to fit).
+// Camera: tome on the snow -> rises past the rubble heap -> ends looking up the light column.
+// Hero effect: the pulsing red light column and crack. Payoff: camera ends looking up the column.
+// ---------------------------------------------------------------------------
+const DURATION_SECONDS = 15.6;
+const CRACK_POSITION = new THREE.Vector3(0, 12, -6);
+const TOME_POSITION = new THREE.Vector3(2.4, 0.15, 3.2);
+const WOMAN_POSITION = new THREE.Vector3(-6, 0, -1);
+
+// ---------- small helpers ----------
+// Seeded random so the scene looks the same every loop
+function makeRandom(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function smoothRange(low, high, value) {
+  const t = Math.min(1, Math.max(0, (value - low) / (high - low)));
+  return t * t * (3 - 2 * t);
+}
+// Draws on a canvas and returns it as a repeating texture
+function makeCanvasTexture(size, drawFunction) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  drawFunction(canvas.getContext('2d'), size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+// Soft round blotches used for moss, snow patches, soot and cloud shapes
+function drawBlotches(ctx, size, color, count, minRadius, maxRadius, alpha, random) {
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha;
+  for (let i = 0; i < count; i++) {
+    ctx.beginPath();
+    ctx.arc(random() * size, random() * size, minRadius + random() * (maxRadius - minRadius), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.9;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x0b0f1c, 0.015);
+
+// 35 mm lens
+const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.05, 1000);
+camera.setFocalLength(35);
+
+// Environment only used for the two metal parts (headpiece and clasp)
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+const metalEnvironment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// ---------- lights ----------
+scene.add(new THREE.HemisphereLight(0x3a4a78, 0x0b0f1c, 0.7));
+
+const moonLight = new THREE.DirectionalLight(0x9fb8ff, 0.4);
+moonLight.position.set(-30, 40, 20);
+scene.add(moonLight);
+
+// The red light that lives inside the crack
+const crackLight = new THREE.PointLight(0xff3b30, 500, 80);
+crackLight.position.set(0, 12.3, -6);
+crackLight.castShadow = true;
+crackLight.shadow.mapSize.set(1024, 1024);
+crackLight.shadow.camera.near = 0.5;
+crackLight.shadow.camera.far = 80;
+crackLight.shadow.radius = 4;
+crackLight.shadow.bias = -0.002;
+crackLight.shadow.normalBias = 0.05;
+scene.add(crackLight);
+
+// ---------- sky dome: gradient #14203a (horizon) to #05070f (top) plus faint stars ----------
+const skyMaterial = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  vertexShader: `
+    varying vec3 vDirection;
+    void main() {
+      vDirection = normalize(position);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    varying vec3 vDirection;
+    float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+    void main() {
+      float heightFactor = clamp(vDirection.y, 0.0, 1.0);
+      vec3 horizonColor = vec3(0.078, 0.125, 0.227);
+      vec3 topColor = vec3(0.02, 0.027, 0.059);
+      vec3 color = mix(horizonColor, topColor, pow(heightFactor, 0.6));
+      vec3 starCell = floor(vDirection * 220.0);
+      float star = step(0.9965, hash(starCell)) * smoothstep(0.1, 0.4, heightFactor);
+      color += vec3(star * 0.5);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), skyMaterial));
+
+// ---------- low drifting clouds (#1b2336) ----------
+const cloudRandom = makeRandom(3);
+const cloudTexture = makeCanvasTexture(256, (ctx, size) => {
+  drawBlotches(ctx, size, '#ffffff', 90, 10, 40, 0.1, cloudRandom);
+});
+cloudTexture.repeat.set(2, 2);
+const cloudMaterial = new THREE.MeshBasicMaterial({
+  color: 0x1b2336, map: cloudTexture, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide
+});
+const cloudLayers = [];
+[28, 36].forEach((cloudHeight) => {
+  const cloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(220, 220), cloudMaterial);
+  cloudPlane.rotation.x = -Math.PI / 2; // faces up, so the depth-of-field pass skips it from below
+  cloudPlane.position.y = cloudHeight;
+  scene.add(cloudPlane);
+  cloudLayers.push(cloudPlane);
+});
+
+// ---------- ground ----------
+// Gentle noise, 0.4 m peak to peak, flattened under the tome and under the woman
+function groundNoise(x, z) {
+  const wave = Math.sin(x * 0.35 + 1.3) * Math.cos(z * 0.28) + 0.5 * Math.sin(x * 0.9 + z * 0.7) + 0.25 * Math.sin(x * 2.1 - z * 1.7);
+  return wave * 0.114;
+}
+function heightAt(x, z) {
+  let height = groundNoise(x, z);
+  const tomeBlend = 1 - smoothRange(0.3, 1.4, Math.hypot(x - 2.4, z - 3.2));
+  height = height * (1 - tomeBlend) + 0.115 * tomeBlend; // small mound so the tome rests on snow
+  const womanBlend = 1 - smoothRange(0.2, 1.6, Math.hypot(x + 6, z + 1));
+  return height * (1 - womanBlend);
+}
+
+const snowRandom = makeRandom(11);
+const snowTexture = makeCanvasTexture(512, (ctx, size) => {
+  ctx.fillStyle = '#f4f6fa'; ctx.fillRect(0, 0, size, size);
+  drawBlotches(ctx, size, '#c8d2e6', 300, 4, 30, 0.18, snowRandom);
+});
+snowTexture.repeat.set(10, 10);
+const snowMaterial = new THREE.MeshStandardMaterial({ color: 0xe8eef7, roughness: 0.9, map: snowTexture });
+
+const groundGeometry = new THREE.PlaneGeometry(60, 60, 150, 150);
+groundGeometry.rotateX(-Math.PI / 2);
+const groundPositions = groundGeometry.attributes.position;
+for (let i = 0; i < groundPositions.count; i++) {
+  groundPositions.setY(i, heightAt(groundPositions.getX(i), groundPositions.getZ(i)));
+}
+groundGeometry.computeVertexNormals();
+const ground = new THREE.Mesh(groundGeometry, snowMaterial);
+ground.receiveShadow = true;
+scene.add(ground);
+
+// Far snow plane so the 60 m ground never shows an edge
+const farGround = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200), snowMaterial);
+farGround.rotation.x = -Math.PI / 2;
+farGround.position.y = -0.05;
+scene.add(farGround);
+
+// ---------- 3 distant peaks at z = -120 ----------
+[[-70, 140, 55], [10, 100, 50], [80, 80, 45]].forEach(([peakX, peakHeight, peakRadius]) => {
+  const peakGeometry = new THREE.ConeGeometry(peakRadius, peakHeight, 9, 6);
+  const peakPositions = peakGeometry.attributes.position;
+  const peakColors = [];
+  for (let i = 0; i < peakPositions.count; i++) {
+    const wobble = 1 + 0.15 * Math.sin(peakPositions.getX(i) * 0.3) * Math.cos(peakPositions.getZ(i) * 0.25);
+    peakPositions.setX(i, peakPositions.getX(i) * wobble);
+    peakPositions.setZ(i, peakPositions.getZ(i) * wobble);
+    const heightFraction = peakPositions.getY(i) / peakHeight + 0.5;
+    const peakColor = new THREE.Color(0x0b1220).lerp(new THREE.Color(0x2a3a5a), smoothRange(0.5, 1.0, heightFraction));
+    peakColors.push(peakColor.r, peakColor.g, peakColor.b);
+  }
+  peakGeometry.setAttribute('color', new THREE.Float32BufferAttribute(peakColors, 3));
+  const peakMesh = new THREE.Mesh(peakGeometry, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }));
+  peakMesh.position.set(peakX, peakHeight / 2 - 5, -120);
+  scene.add(peakMesh);
+});
+
+// ---------- rubble heap at (0, 0, -6): 16 m wide, 12 m tall, 14 m deep ----------
+const stoneRandom = makeRandom(5);
+const stoneTexture = makeCanvasTexture(512, (ctx, size) => {
+  ctx.fillStyle = '#5f6166'; ctx.fillRect(0, 0, size, size);
+  drawBlotches(ctx, size, '#3c3e43', 250, 3, 22, 0.25, stoneRandom);   // dark noise
+  drawBlotches(ctx, size, '#3d4a2f', 60, 10, 40, 0.3, stoneRandom);    // moss patches
+  drawBlotches(ctx, size, '#e8eef7', 60, 8, 35, 0.4, stoneRandom);     // snow patches
+});
+const stoneMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, map: stoneTexture, roughness: 0.95 });
+
+// One deformed icosahedron shared by every boulder (deformation depends only on position, so faces stay closed)
+const boulderGeometry = new THREE.IcosahedronGeometry(1, 2);
+const boulderPositions = boulderGeometry.attributes.position;
+for (let i = 0; i < boulderPositions.count; i++) {
+  const x = boulderPositions.getX(i), y = boulderPositions.getY(i), z = boulderPositions.getZ(i);
+  const bump = 1 + 0.28 * Math.sin(x * 3.1 + 1) * Math.sin(y * 2.7 + 2) * Math.sin(z * 3.3 + 3);
+  boulderPositions.setXYZ(i, x * bump, y * bump, z * bump);
+}
+boulderGeometry.computeVertexNormals();
+
+// Pyramid outline: a steep concave profile, radius fraction 1 at the ground and 0 at the top
+function footprintAtHeight(heightY) {
+  return 1 - Math.pow(heightY / 12, 0.625);
+}
+
+// Solid dark core so there are no holes between the boulders
+const corePoints = [];
+for (let radiusFraction = 1; radiusFraction > 0.06; radiusFraction -= 0.07) {
+  corePoints.push(new THREE.Vector2(radiusFraction, 12 * Math.pow(1 - radiusFraction, 1.6)));
+}
+const coreGeometry = new THREE.LatheGeometry(corePoints, 14);
+const coreMesh = new THREE.Mesh(coreGeometry, new THREE.MeshStandardMaterial({ color: 0x45474c, map: stoneTexture, roughness: 0.95, side: THREE.DoubleSide }));
+coreMesh.scale.set(8, 1, 7);
+coreMesh.position.set(0, -0.05, -6);
+scene.add(coreMesh);
+
+// Flat stone cap that carries the crack
+const capMesh = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.5, 0.7, 10), stoneMaterial);
+capMesh.scale.z = 1.7;
+capMesh.position.set(0, 11.6, -6);
+scene.add(capMesh);
+
+// 60 boulders as one InstancedMesh, 0.8 to 3 m across
+const BOULDER_COUNT = 60;
+const boulders = new THREE.InstancedMesh(boulderGeometry, stoneMaterial, BOULDER_COUNT);
+const rubbleRandom = makeRandom(7);
+const matrixHelper = new THREE.Object3D();
+for (let i = 0; i < BOULDER_COUNT; i++) {
+  const heightY = 9.5 * Math.pow(rubbleRandom(), 1.4);
+  const footprint = footprintAtHeight(heightY);
+  const angle = rubbleRandom() * Math.PI * 2;
+  const ringFactor = 0.75 + 0.25 * rubbleRandom();
+  const frontDepth = Math.sin(angle) > 0 ? 5.8 : 7; // front side is shorter so the camera stays clear
+  const sizeAcross = Math.max(0.8, (0.8 + 2.2 * rubbleRandom()) * (1 - 0.6 * heightY / 12));
+  const radius = sizeAcross / 2;
+  matrixHelper.position.set(
+    Math.cos(angle) * 8 * footprint * ringFactor,
+    Math.max(heightY, radius * 0.6),
+    -6 + Math.sin(angle) * frontDepth * footprint * ringFactor
+  );
+  matrixHelper.rotation.set(rubbleRandom() * 3, rubbleRandom() * 3, rubbleRandom() * 3);
+  matrixHelper.scale.set(radius * (0.85 + 0.3 * rubbleRandom()), radius * (0.7 + 0.3 * rubbleRandom()), radius * (0.85 + 0.3 * rubbleRandom()));
+  matrixHelper.updateMatrix();
+  boulders.setMatrixAt(i, matrixHelper.matrix);
+  const shade = 0.8 + 0.3 * rubbleRandom();
+  boulders.setColorAt(i, new THREE.Color(shade, shade, shade));
+}
+boulders.castShadow = true;
+boulders.receiveShadow = true;
+scene.add(boulders);
+
+// 8 splintered pillars, 0.7 m thick, 2 to 5 m long, leaning 20 to 60 degrees (only on the sides and back)
+const pillarRandom = makeRandom(13);
+for (let i = 0; i < 8; i++) {
+  const pillarLength = 2 + pillarRandom() * 3;
+  const pillarShape = new THREE.Shape();
+  pillarShape.moveTo(-0.33, -0.35); pillarShape.lineTo(0.35, -0.33);
+  pillarShape.lineTo(0.33, 0.35); pillarShape.lineTo(-0.35, 0.33);
+  pillarShape.closePath();
+  const pillarGeometry = new THREE.ExtrudeGeometry(pillarShape, {
+    depth: pillarLength, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 1
+  });
+  // Jagged broken top: pull the top vertices down by a position-based amount (slanted and splintered)
+  const pillarVertices = pillarGeometry.attributes.position;
+  for (let v = 0; v < pillarVertices.count; v++) {
+    const x = pillarVertices.getX(v), y = pillarVertices.getY(v), z = pillarVertices.getZ(v);
+    if (z > pillarLength - 0.5) {
+      const breakDepth = (0.5 + 0.5 * Math.sin(x * 17.3 + y * 11.1)) * 0.8 + x * 0.6;
+      pillarVertices.setZ(v, z - Math.max(0, breakDepth));
+    }
+  }
+  pillarGeometry.rotateX(-Math.PI / 2); // extrusion axis becomes up
+  pillarGeometry.computeVertexNormals();
+
+  const pillarMesh = new THREE.Mesh(pillarGeometry, stoneMaterial);
+  pillarMesh.rotation.z = -THREE.MathUtils.degToRad(20 + pillarRandom() * 40); // lean angle
+  pillarMesh.castShadow = true; pillarMesh.receiveShadow = true;
+
+  const angleAroundHeap = Math.PI - 0.4 + (i / 7) * (Math.PI + 0.8);
+  const ringFraction = 0.45 + pillarRandom() * 0.2;
+  const pillarPivot = new THREE.Group();
+  pillarPivot.position.set(
+    Math.cos(angleAroundHeap) * 8 * ringFraction,
+    12 * Math.pow(1 - ringFraction, 1.6) - 0.6,
+    -6 + Math.sin(angleAroundHeap) * 7 * ringFraction
+  );
+  pillarPivot.rotation.y = -angleAroundHeap; // lean outward from the heap
+  pillarPivot.add(pillarMesh);
+  scene.add(pillarPivot);
+}
+
+// Scattered small stones on the snow
+const scatteredStones = new THREE.InstancedMesh(boulderGeometry, stoneMaterial, 70);
+const scatterRandom = makeRandom(17);
+for (let i = 0; i < 70; i++) {
+  let stoneX = (scatterRandom() - 0.5) * 56;
+  let stoneZ = (scatterRandom() - 0.5) * 56;
+  if (Math.hypot(stoneX - 2.4, stoneZ - 3.2) < 1.8) stoneX += 3; // keep the tome clear
+  const stoneRadius = 0.08 + scatterRandom() * 0.22;
+  matrixHelper.position.set(stoneX, heightAt(stoneX, stoneZ) + stoneRadius * 0.3, stoneZ);
+  matrixHelper.rotation.set(scatterRandom() * 3, scatterRandom() * 3, 0);
+  matrixHelper.scale.set(stoneRadius, stoneRadius * 0.7, stoneRadius);
+  matrixHelper.updateMatrix();
+  scatteredStones.setMatrixAt(i, matrixHelper.matrix);
+}
+scatteredStones.castShadow = true; scatteredStones.receiveShadow = true;
+scene.add(scatteredStones);
+
+// ---------- the glowing crack (0.4 m wide, 3 m long) ----------
+const crackShape = new THREE.Shape();
+crackShape.moveTo(-0.2, -1.5); crackShape.lineTo(-0.1, -0.8); crackShape.lineTo(-0.2, -0.2);
+crackShape.lineTo(-0.08, 0.5); crackShape.lineTo(-0.18, 1.1); crackShape.lineTo(0, 1.5);
+crackShape.lineTo(0.15, 1.0); crackShape.lineTo(0.08, 0.4); crackShape.lineTo(0.2, -0.1);
+crackShape.lineTo(0.1, -0.7); crackShape.lineTo(0.16, -1.2); crackShape.closePath();
+const crackGeometry = new THREE.ShapeGeometry(crackShape);
+crackGeometry.rotateX(-Math.PI / 2);
+const crackMaterial = new THREE.MeshBasicMaterial({ color: 0xff3b2a, fog: false });
+const crackMesh = new THREE.Mesh(crackGeometry, crackMaterial);
+crackMesh.position.set(0, 11.96, -6);
+scene.add(crackMesh);
+
+// ---------- light column: 40 m tall, radius 0.35 m, swirling noise shader ----------
+const columnMaterial = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false,
+  uniforms: { uTime: { value: 0 }, uIntensity: { value: 4.5 } },
+  vertexShader: `
+    varying vec2 vUv;
+    varying vec3 vNormalView;
+    varying vec3 vViewDirection;
+    void main() {
+      vUv = uv;
+      vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+      vNormalView = normalize(normalMatrix * normal);
+      vViewDirection = normalize(-viewPosition.xyz);
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `
+    uniform float uTime;
+    uniform float uIntensity;
+    varying vec2 vUv;
+    varying vec3 vNormalView;
+    varying vec3 vViewDirection;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    float noise(vec2 p) {
+      vec2 cell = floor(p);
+      vec2 local = fract(p);
+      local = local * local * (3.0 - 2.0 * local);
+      return mix(mix(hash(cell), hash(cell + vec2(1.0, 0.0)), local.x),
+                 mix(hash(cell + vec2(0.0, 1.0)), hash(cell + vec2(1.0, 1.0)), local.x), local.y);
+    }
+    void main() {
+      float angle = vUv.x * 6.2831853;
+      // Circle in noise space keeps the noise seamless around the cylinder; it drifts upward and sideways to swirl
+      vec2 swirlCoords = vec2(cos(angle) * 1.5 + vUv.y * 6.0 - uTime * 1.5, sin(angle) * 1.5 + vUv.y * 2.0 - uTime * 0.5);
+      float swirl = noise(swirlCoords * 2.0) * 0.6 + noise(swirlCoords * 4.0 + 3.0) * 0.4;
+      float endFade = smoothstep(0.0, 0.03, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));
+      float softEdge = pow(abs(dot(normalize(vNormalView), normalize(vViewDirection))), 0.7);
+      float alpha = (0.3 + 0.7 * swirl) * endFade * softEdge * (uIntensity / 6.0) * 0.6;
+      vec3 color = vec3(1.0, 0.16, 0.16) * (0.8 + 0.4 * swirl);
+      gl_FragColor = vec4(clamp(color, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
+    }`
+});
+const lightColumn = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 40, 24, 1, true), columnMaterial);
+lightColumn.position.set(0, 12 + 20, -6);
+scene.add(lightColumn);
+
+// ---------- 150 sparks (radius 0.04 m) rising at 1.2 m/s ----------
+const SPARK_COUNT = 150;
+const SPARK_RISE_LENGTH = 40;
+const sparks = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.04, 0), new THREE.MeshBasicMaterial({ color: 0xff6a50, fog: false }), SPARK_COUNT);
+sparks.frustumCulled = false;
+scene.add(sparks);
+const sparkRandom = makeRandom(19);
+const sparkData = [];
+for (let i = 0; i < SPARK_COUNT; i++) {
+  sparkData.push({ startHeight: sparkRandom() * SPARK_RISE_LENGTH, angle: sparkRandom() * Math.PI * 2, spread: 0.05 + sparkRandom() * 0.3 });
+}
+
+// ---------- snowfall: 800 flakes, 0.8 m/s down, 0.2 m/s sideways drift ----------
+const SNOW_COUNT = 800;
+const snowFlakes = new THREE.InstancedMesh(new THREE.SphereGeometry(0.02, 4, 3), new THREE.MeshBasicMaterial({ color: 0xdfe8f7 }), SNOW_COUNT);
+snowFlakes.frustumCulled = false;
+scene.add(snowFlakes);
+const flakeRandom = makeRandom(23);
+const flakeData = [];
+for (let i = 0; i < SNOW_COUNT; i++) {
+  flakeData.push({ x: (flakeRandom() - 0.5) * 30, y: flakeRandom() * 14, z: -15 + flakeRandom() * 25, phase: flakeRandom() * 6.28 });
+}
+
+// ---------- burned tome at (2.4, 0.15, 3.2): 0.3 x 0.4 x 0.07 m, closed, spine toward +Z, rotated 15 degrees ----------
+const coverRandom = makeRandom(29);
+const coverTexture = makeCanvasTexture(256, (ctx, size) => {
+  ctx.fillStyle = '#1c1511'; ctx.fillRect(0, 0, size, size);
+  drawBlotches(ctx, size, '#2a2018', 60, 5, 25, 0.4, coverRandom);
+  // cracked leather: random-walk crack lines
+  ctx.strokeStyle = '#050302'; ctx.lineWidth = 1.2;
+  for (let i = 0; i < 30; i++) {
+    let crackX = coverRandom() * size, crackY = coverRandom() * size;
+    ctx.beginPath(); ctx.moveTo(crackX, crackY);
+    for (let step = 0; step < 8; step++) {
+      crackX += (coverRandom() - 0.5) * 30; crackY += (coverRandom() - 0.5) * 30;
+      ctx.lineTo(crackX, crackY);
+    }
+    ctx.stroke();
+  }
+  // char edges: black toward the border
+  const charGradient = ctx.createRadialGradient(size / 2, size / 2, size * 0.25, size / 2, size / 2, size * 0.75);
+  charGradient.addColorStop(0, 'rgba(0,0,0,0)'); charGradient.addColorStop(1, 'rgba(0,0,0,0.95)');
+  ctx.fillStyle = charGradient; ctx.fillRect(0, 0, size, size);
+});
+coverTexture.repeat.set(1 / 0.3, 1 / 0.4);
+coverTexture.offset.set(0.5, 0.5);
+const coverMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, map: coverTexture, roughness: 0.8 });
+const pageMaterial = new THREE.MeshStandardMaterial({ color: 0x8a7d62, roughness: 0.9, side: THREE.DoubleSide });
+const clapsMaterial = new THREE.MeshStandardMaterial({ color: 0x8a7a55, metalness: 0.8, roughness: 0.4, envMap: metalEnvironment, envMapIntensity: 0.3 });
+
+// Rounded board (bevel 0.01 m) built with ExtrudeGeometry
+const boardShape = new THREE.Shape();
+boardShape.moveTo(-0.14, -0.19); boardShape.lineTo(0.14, -0.19); boardShape.lineTo(0.14, 0.19); boardShape.lineTo(-0.14, 0.19);
+boardShape.closePath();
+const boardGeometry = new THREE.ExtrudeGeometry(boardShape, { depth: 0.004, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.01, bevelSegments: 2 });
+boardGeometry.rotateX(-Math.PI / 2);
+boardGeometry.translate(0, -0.002, 0);
+
+const tomeGroup = new THREE.Group();
+const topBoard = new THREE.Mesh(boardGeometry, coverMaterial); topBoard.position.y = 0.025;
+const bottomBoard = new THREE.Mesh(boardGeometry, coverMaterial); bottomBoard.position.y = -0.025;
+tomeGroup.add(topBoard, bottomBoard);
+// Page edges: thin layered planes between the boards
+const pageGeometry = new THREE.PlaneGeometry(0.27, 0.37);
+pageGeometry.rotateX(-Math.PI / 2);
+for (let i = 0; i < 8; i++) {
+  const pageLayer = new THREE.Mesh(pageGeometry, pageMaterial);
+  pageLayer.position.y = -0.014 + i * 0.004;
+  tomeGroup.add(pageLayer);
+}
+// Spine on the +Z side
+const spine = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.07, 0.014), coverMaterial);
+spine.position.z = 0.193;
+tomeGroup.add(spine);
+// Metal clasp: a torus 0.03 m wide on the front edge
+const clasp = new THREE.Mesh(new THREE.TorusGeometry(0.013, 0.004, 8, 16), clapsMaterial);
+clasp.rotation.x = Math.PI / 2;
+clasp.position.set(0, 0.04, -0.18);
+tomeGroup.add(clasp);
+tomeGroup.position.copy(TOME_POSITION);
+tomeGroup.rotation.y = THREE.MathUtils.degToRad(15);
+tomeGroup.traverse((part) => { part.castShadow = true; part.receiveShadow = true; });
+scene.add(tomeGroup);
+
+// ---------- the lone woman: 1.7 m, 7.5 heads tall, built facing +Z then turned to face -Z ----------
+const skinMaterial = new THREE.MeshStandardMaterial({ color: 0xb79c92, roughness: 0.7 });
+const clothMaterial = new THREE.MeshStandardMaterial({ color: 0x2a1a1e, roughness: 0.85, side: THREE.DoubleSide });
+const trouserMaterial = new THREE.MeshStandardMaterial({ color: 0x1c1618, roughness: 0.85, side: THREE.DoubleSide });
+const bootMaterial = new THREE.MeshStandardMaterial({ color: 0x120d0b, roughness: 0.8, side: THREE.DoubleSide });
+const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1210, roughness: 0.8, side: THREE.DoubleSide });
+const headpieceMaterial = new THREE.MeshStandardMaterial({ color: 0x3a1010, metalness: 0.6, roughness: 0.4, envMap: metalEnvironment, envMapIntensity: 0.3 });
+
+// Lathe from a list of [radius, height] pairs; heightOffset moves the profile into a pivot's local space
+function makeLathe(radiusHeightPairs, heightOffset, material) {
+  const points = radiusHeightPairs.map(([radius, height]) => new THREE.Vector2(radius, height - heightOffset));
+  return new THREE.Mesh(new THREE.LatheGeometry(points, 20), material);
+}
+function addAt(parent, mesh, x, y, z) { mesh.position.set(x, y, z); parent.add(mesh); return mesh; }
+
+const woman = new THREE.Group();
+woman.position.copy(WOMAN_POSITION);
+woman.rotation.y = Math.PI;
+scene.add(woman);
+
+// Legs: pivot at the hip (y 0.9). Boots have a shaft, a foot, a sole and a heel.
+const HIP_HEIGHT = 0.9;
+function makeLeg(sideSign) {
+  const legPivot = new THREE.Group();
+  legPivot.position.set(sideSign * 0.09, HIP_HEIGHT, 0);
+  // trousers with visible ankle, knee and thigh
+  legPivot.add(makeLathe([[0.033, 0.1], [0.045, 0.2], [0.055, 0.28], [0.05, 0.4], [0.048, 0.48], [0.058, 0.56], [0.07, 0.68], [0.08, 0.8], [0.085, 0.9]], HIP_HEIGHT, trouserMaterial));
+  // boot shaft (narrow at the ankle)
+  legPivot.add(makeLathe([[0.045, 0.02], [0.04, 0.1], [0.052, 0.2], [0.06, 0.32], [0.062, 0.34]], HIP_HEIGHT, bootMaterial));
+  addAt(legPivot, new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.06, 0.2), bootMaterial), 0, 0.05 - HIP_HEIGHT, 0.06);       // foot
+  const toeCap = addAt(legPivot, new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 8), bootMaterial), 0, 0.05 - HIP_HEIGHT, 0.14);
+  toeCap.scale.set(1, 0.7, 1.3);
+  addAt(legPivot, new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.02, 0.27), bootMaterial), 0, 0.01 - HIP_HEIGHT, 0.06);       // sole
+  addAt(legPivot, new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.04, 0.07), bootMaterial), 0, 0.02 - HIP_HEIGHT, -0.045);     // heel
+  woman.add(legPivot);
+  return legPivot;
+}
+const leftLeg = makeLeg(1);    // weight rests on this leg, kept straight
+const rightLeg = makeLeg(-1);
+rightLeg.rotation.set(0.14, 0, -0.06); // relaxed leg, slightly back and out
+
+// Upper body: pivot at the waist (y 1.0) so breathing scales from there
+const UPPER_PIVOT_HEIGHT = 1.0;
+const upperBody = new THREE.Group();
+upperBody.position.set(0.025, UPPER_PIVOT_HEIGHT, 0); // hips shifted over the weight leg
+upperBody.rotation.z = -0.025;
+woman.add(upperBody);
+
+// Torso: lathe squashed front to back, then bumped with a little noise (deformed torso)
+const torsoMesh = makeLathe([[0.0, 0.86], [0.12, 0.87], [0.15, 0.92], [0.14, 1.0], [0.108, 1.08], [0.118, 1.15], [0.135, 1.24], [0.14, 1.31], [0.12, 1.39], [0.06, 1.44], [0.045, 1.46], [0.0, 1.46]], UPPER_PIVOT_HEIGHT, clothMaterial);
+const torsoPositions = torsoMesh.geometry.attributes.position;
+for (let i = 0; i < torsoPositions.count; i++) {
+  const x = torsoPositions.getX(i), y = torsoPositions.getY(i), z = torsoPositions.getZ(i);
+  const chestBump = z > 0 && y > 0.2 && y < 0.34 ? 1.12 : 1;
+  torsoPositions.setXYZ(i, x * (1 + 0.03 * Math.sin(y * 20)), y, z * 0.62 * chestBump);
+}
+torsoMesh.geometry.computeVertexNormals();
+upperBody.add(torsoMesh);
+
+// Shoulders and neck
+[-1, 1].forEach((sideSign) => {
+  const shoulder = addAt(upperBody, new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), clothMaterial), sideSign * 0.17, 1.39 - UPPER_PIVOT_HEIGHT, 0);
+  shoulder.scale.set(1.1, 0.9, 0.9);
+});
+upperBody.add(makeLathe([[0.045, 1.42], [0.04, 1.5], [0.038, 1.53]], UPPER_PIVOT_HEIGHT, skinMaterial));
+
+// Arms: upper arm, elbow bend, forearm, and a hand with palm, thumb and 4 fingers
+function makeArm(sideSign) {
+  const shoulderPivot = new THREE.Group();
+  shoulderPivot.position.set(sideSign * 0.19, 1.39 - UPPER_PIVOT_HEIGHT, 0);
+  shoulderPivot.rotation.z = sideSign * 0.05;
+  shoulderPivot.add(makeLathe([[0, 0.03], [0.04, 0.02], [0.042, -0.08], [0.036, -0.2], [0.032, -0.28], [0, -0.28]], 0, clothMaterial));
+
+  const elbowPivot = new THREE.Group();
+  elbowPivot.position.y = -0.28;
+  elbowPivot.rotation.x = -0.18; // forearm bends slightly forward
+  elbowPivot.add(makeLathe([[0.032, 0], [0.036, -0.07], [0.03, -0.18], [0.022, -0.25], [0, -0.25]], 0, skinMaterial));
+  shoulderPivot.add(elbowPivot);
+
+  const hand = new THREE.Group();
+  hand.position.y = -0.25;
+  addAt(hand, new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.028), skinMaterial), 0, -0.045, 0); // palm
+  const fingerLengths = [0.05, 0.055, 0.05, 0.04];
+  fingerLengths.forEach((fingerLength, fingerIndex) => {
+    const finger = addAt(hand, new THREE.Mesh(new THREE.CapsuleGeometry(0.008, fingerLength, 4, 8), skinMaterial), -0.0255 + fingerIndex * 0.017, -0.09 - fingerLength / 2, 0.004);
+    finger.rotation.x = -0.15; // fingers curl slightly
+  });
+  const thumb = addAt(hand, new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.04, 4, 8), skinMaterial), -sideSign * 0.042, -0.06, 0.006);
+  thumb.rotation.z = -sideSign * 0.25;
+  elbowPivot.add(hand);
+
+  upperBody.add(shoulderPivot);
+}
+makeArm(1);
+makeArm(-1);
+
+// Head: pivot at the top of the neck so it can tilt up slightly
+const NECK_TOP_HEIGHT = 1.5;
+const headPivot = new THREE.Group();
+headPivot.position.set(0, NECK_TOP_HEIGHT - UPPER_PIVOT_HEIGHT, 0);
+upperBody.add(headPivot);
+const HEAD_CENTER_HEIGHT = 0.087; // relative to the head pivot
+
+// Shaped skull: sphere stretched tall, narrowed toward a chin and jaw
+const skullGeometry = new THREE.SphereGeometry(0.1, 28, 20);
+const skullPositions = skullGeometry.attributes.position;
+for (let i = 0; i < skullPositions.count; i++) {
+  let x = skullPositions.getX(i) * 0.85, y = skullPositions.getY(i) * 1.1, z = skullPositions.getZ(i) * 0.98;
+  if (y < 0) {
+    const jawAmount = -y / 0.11;
+    x *= 1 - 0.38 * jawAmount * jawAmount;       // jaw narrows
+    z += 0.015 * jawAmount * (z > 0 ? 1 : 0);    // chin pushes forward
+  }
+  skullPositions.setXYZ(i, x, y, z);
+}
+skullGeometry.computeVertexNormals();
+const skull = addAt(headPivot, new THREE.Mesh(skullGeometry, skinMaterial), 0, HEAD_CENTER_HEIGHT, 0);
+// Brow ridge, eyes and nose
+const browRidge = addAt(skull, new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.1, 4, 8), skinMaterial), 0, 0.03, 0.082);
+browRidge.rotation.z = Math.PI / 2;
+[-1, 1].forEach((sideSign) => {
+  addAt(skull, new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 6), new THREE.MeshBasicMaterial({ color: 0x000000 })), sideSign * 0.032, 0.012, 0.086);
+});
+const nose = addAt(skull, new THREE.Mesh(new THREE.ConeGeometry(0.012, 0.03, 8), skinMaterial), 0, -0.012, 0.1);
+nose.rotation.x = Math.PI / 2;
+// Hair: a shell over the top and back of the skull plus a longer mass falling behind
+const hairShell = addAt(skull, new THREE.Mesh(new THREE.SphereGeometry(0.105, 24, 16, Math.PI - 0.6, Math.PI + 1.2, 0, 2.1), hairMaterial), 0, 0, 0);
+hairShell.scale.set(0.88, 1.12, 1.0);
+addAt(skull, makeLathe([[0.0, -0.3], [0.045, -0.2], [0.07, -0.05], [0.085, 0.05], [0.0, 0.05]], 0, hairMaterial), 0, 0, -0.06).scale.z = 0.6;
+// Pointed headpiece: thin crown band with 7 tines, each 0.2 m long
+const crownBand = addAt(skull, new THREE.Mesh(new THREE.TorusGeometry(0.104, 0.007, 8, 28), headpieceMaterial), 0, 0.06, 0);
+crownBand.rotation.x = Math.PI / 2;
+crownBand.scale.x = 0.92;
+const tineShape = new THREE.Shape();
+tineShape.moveTo(-0.02, 0); tineShape.lineTo(0, 0.2); tineShape.lineTo(0.02, 0); tineShape.closePath();
+const tineGeometry = new THREE.ExtrudeGeometry(tineShape, { depth: 0.006, bevelEnabled: true, bevelThickness: 0.0015, bevelSize: 0.0015, bevelSegments: 1 });
+tineGeometry.translate(0, 0, -0.003);
+for (let i = 0; i < 7; i++) {
+  const tineAngle = (i / 7) * Math.PI * 2;
+  const tineMount = new THREE.Group();
+  tineMount.position.set(Math.sin(tineAngle) * 0.096, 0.06, Math.cos(tineAngle) * 0.104);
+  tineMount.rotation.y = tineAngle; // faces outward
+  const tineMesh = new THREE.Mesh(tineGeometry, headpieceMaterial);
+  tineMesh.rotation.x = 0.15; // leans slightly outward
+  tineMount.add(tineMesh);
+  skull.add(tineMount);
+}
+
+// Cloak: 1.5 m wide plane, 1.6 m fall to the snow, 7 folds baked in, ripple animated in the vertex shader
+const cloakGeometry = new THREE.PlaneGeometry(1.5, 1.6, 70, 40);
+const cloakPositions = cloakGeometry.attributes.position;
+const cloakUvs = cloakGeometry.attributes.uv;
+for (let i = 0; i < cloakPositions.count; i++) {
+  const acrossFraction = cloakUvs.getX(i);
+  const fallFraction = 1 - cloakUvs.getY(i); // 0 at the shoulders, 1 at the snow
+  const cloakWidth = 1.5 * (0.45 + 0.55 * Math.pow(fallFraction, 0.8)); // narrow at the neck, wide at the hem
+  const x = (acrossFraction - 0.5) * cloakWidth;
+  const foldDepth = (0.035 + 0.05 * fallFraction) * Math.sin(acrossFraction * 7 * Math.PI * 2); // 7 folds
+  const wrapForward = Math.pow(x / 0.75, 2) * 0.2 * (1 - 0.5 * fallFraction);
+  cloakPositions.setXYZ(i, x, 1.46 - 1.6 * fallFraction, -0.11 - 0.1 * fallFraction + foldDepth + wrapForward);
+}
+cloakGeometry.computeVertexNormals();
+const weaveTexture = makeCanvasTexture(128, (ctx, size) => {
+  ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = '#303030'; ctx.lineWidth = 1;
+  for (let line = 0; line < size; line += 4) {
+    ctx.beginPath(); ctx.moveTo(line, 0); ctx.lineTo(line, size); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, line); ctx.lineTo(size, line); ctx.stroke();
+  }
+});
+weaveTexture.repeat.set(8, 8);
+const cloakMaterial = new THREE.MeshStandardMaterial({ color: 0x5a0f14, roughness: 0.8, bumpMap: weaveTexture, bumpScale: 1.5, side: THREE.DoubleSide });
+const cloakUniforms = { uTime: { value: 0 } };
+cloakMaterial.onBeforeCompile = (shader) => {
+  shader.uniforms.uTime = cloakUniforms.uTime;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nuniform float uTime;')
+    .replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      // ripple amplitude 0.05 m, stronger toward the hem (uv.y is 1 at the top, 0 at the hem)
+      float hemWeight = 1.0 - uv.y;
+      transformed.z += 0.05 * hemWeight * sin(uv.x * 20.0 + uTime * 1.5 + hemWeight * 4.0);`);
+};
+const cloakMesh = new THREE.Mesh(cloakGeometry, cloakMaterial);
+woman.add(cloakMesh);
+
+woman.traverse((part) => { part.castShadow = true; part.receiveShadow = true; });
+
+// ---------- post processing ----------
+const renderTarget = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));
+const depthOfFieldPass = new BokehPass(scene, camera, { focus: 2.5, aperture: 0.0006, maxblur: 0.004 });
+composer.addPass(depthOfFieldPass);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.2, 0.3, 1.2)); // very low bloom
+composer.addPass(new OutputPass());
+
+// Grade pass: vignette, fine grain and a fade (also hides the loop point)
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uFade;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float distanceFromCenter = distance(vUv, vec2(0.5));
+      color *= 1.0 - 0.45 * smoothstep(0.35, 0.85, distanceFromCenter);
+      color += (hash(vUv * 1000.0 + fract(uTime) * 10.0) - 0.5) * 0.04;
+      color *= uFade;
+      if (any(isnan(color)) || any(isinf(color))) color = vec3(0.0);
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- 16:9 framing: largest 16:9 box that fits the window, centered, black bars around it ----------
+function resizeToWindow() {
+  let boxWidth = window.innerWidth;
+  let boxHeight = boxWidth * 9 / 16;
+  if (boxHeight > window.innerHeight) {
+    boxHeight = window.innerHeight;
+    boxWidth = boxHeight * 16 / 9;
+  }
+  renderer.setSize(boxWidth, boxHeight);
+  composer.setSize(boxWidth, boxHeight);
+  renderer.domElement.style.left = ((window.innerWidth - boxWidth) / 2) + 'px';
+  renderer.domElement.style.top = ((window.innerHeight - boxHeight) / 2) + 'px';
+  camera.aspect = 16 / 9;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------- camera: one smooth curve, eased in and out ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(2.6, 0.5, 5.5), new THREE.Vector3(2.0, 1.4, 2.5), new THREE.Vector3(0.5, 3.0, 0), new THREE.Vector3(0, 4.5, -1.5)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(2.4, 0.2, 3.2), new THREE.Vector3(0, 6, -6), new THREE.Vector3(0, 12, -6), new THREE.Vector3(0, 20, -6)
+]);
+function easeInOut(x) { return x * x * x * (x * (x * 6 - 15) + 10); }
+
+function updateCamera(t) {
+  const curveProgress = easeInOut(t / DURATION_SECONDS);
+  camera.position.copy(cameraPositionCurve.getPoint(curveProgress));
+  // tiny handheld sway, no roll
+  camera.position.x += 0.008 * Math.sin(t * 0.7);
+  camera.position.y += 0.006 * Math.sin(t * 0.9 + 1);
+  camera.lookAt(cameraLookCurve.getPoint(curveProgress));
+  camera.updateMatrixWorld();
+
+  // Depth of field: focus on the tome, then rack to the crack at 8 s of 20 (scaled to this duration)
+  const focusShiftTime = 8 * DURATION_SECONDS / 20;
+  const shiftAmount = smoothRange(focusShiftTime - 0.6, focusShiftTime + 0.6, t);
+  const distanceToTome = camera.position.distanceTo(TOME_POSITION);
+  const distanceToCrack = camera.position.distanceTo(CRACK_POSITION);
+  depthOfFieldPass.uniforms.focus.value = distanceToTome + (distanceToCrack - distanceToTome) * shiftAmount;
+}
+
+// ---------- per-frame animation, everything derived from the master clock t ----------
+const pulseHelper = new THREE.Object3D();
+const dummy = new THREE.Object3D();
+function updateScene(t) {
+  // light column pulses between 3 and 6 every 2.5 s
+  const columnIntensity = 4.5 + 1.5 * Math.sin((t / 2.5) * Math.PI * 2);
+  columnMaterial.uniforms.uIntensity.value = columnIntensity;
+  columnMaterial.uniforms.uTime.value = t;
+  crackLight.intensity = 500 * columnIntensity / 4.5;
+  crackMaterial.color.setRGB(1, 0.23, 0.16).multiplyScalar(0.7 + 0.3 * columnIntensity / 6);
+
+  // sparks rise at 1.2 m/s from the crack and swirl a little
+  for (let i = 0; i < SPARK_COUNT; i++) {
+    const spark = sparkData[i];
+    const riseHeight = (spark.startHeight + t * 1.2) % SPARK_RISE_LENGTH;
+    const swirlAngle = spark.angle + riseHeight * 0.5;
+    dummy.position.set(CRACK_POSITION.x + Math.cos(swirlAngle) * spark.spread, 12.2 + riseHeight, CRACK_POSITION.z + Math.sin(swirlAngle) * spark.spread);
+    dummy.updateMatrix();
+    sparks.setMatrixAt(i, dummy.matrix);
+  }
+  sparks.instanceMatrix.needsUpdate = true;
+
+  // snow falls at 0.8 m/s with 0.2 m/s side drift, wrapping inside a box around the scene
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    const flake = flakeData[i];
+    const flakeY = ((flake.y - t * 0.8) % 14 + 14) % 14;
+    const flakeX = ((flake.x + t * 0.2 + 15) % 30 + 30) % 30 - 15 + 0.1 * Math.sin(t + flake.phase);
+    dummy.position.set(flakeX, flakeY, flake.z);
+    dummy.updateMatrix();
+    snowFlakes.setMatrixAt(i, dummy.matrix);
+  }
+  snowFlakes.instanceMatrix.needsUpdate = true;
+
+  // clouds drift slowly
+  cloudTexture.offset.x = t * 0.004;
+
+  // cloak ripple shader time, slow breathing, slight head tilt up
+  cloakUniforms.uTime.value = t;
+  const breath = Math.sin((t / 4.5) * Math.PI * 2);
+  upperBody.scale.set(1 + breath * 0.01, 1 + breath * 0.008, 1 + breath * 0.02);
+  headPivot.rotation.x = -0.12 + 0.01 * Math.sin(t * 0.5);
+
+  // grade: fade in and out at the loop point, moving grain
+  gradePass.uniforms.uTime.value = t;
+  gradePass.uniforms.uFade.value = Math.min(smoothRange(0, 0.6, t), 1 - smoothRange(DURATION_SECONDS - 0.6, DURATION_SECONDS, t));
+}
+
+// ---------- main loop ----------
+const startTimeMs = performance.now();
+function renderFrame() {
+  const t = ((performance.now() - startTimeMs) / 1000) % DURATION_SECONDS;
+  updateScene(t);
+  updateCamera(t);
+  composer.render();
+  requestAnimationFrame(renderFrame);
+}
+renderFrame();
+</script>
+</body>
+</html>

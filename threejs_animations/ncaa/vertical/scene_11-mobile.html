@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Empty stadium</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  /* canvas is centered and scaled by script to the largest 9:16 box that fits */
+  canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+// ---------- constants ----------
+const SCENE_DURATION_SECONDS = 7.44;   // master clock length, then loops
+const CAMERA_TIMELINE_SECONDS = 10;    // camera keys are written for a 10 s timeline and squeezed into the duration
+const WIDTH = 1080, HEIGHT = 1920;
+
+// ---------- small helpers ----------
+const smoothstep = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+const randomBetween = (a, b) => a + Math.random() * (b - a);
+// simple repeatable pseudo random so the scene looks the same every loop
+let seed = 12345;
+const seededRandom = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+
+function makeCanvas(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  return canvas;
+}
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(1);
+renderer.setSize(WIDTH, HEIGHT, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// scale the 1080x1920 canvas to fit the window, black bars around it
+function fitCanvasToWindow() {
+  const scale = Math.min(window.innerWidth / WIDTH, window.innerHeight / HEIGHT);
+  renderer.domElement.style.width = WIDTH * scale + 'px';
+  renderer.domElement.style.height = HEIGHT * scale + 'px';
+}
+window.addEventListener('resize', fitCanvasToWindow);
+fitCanvasToWindow();
+
+// ---------- scene, camera, fog ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x7a808e);
+scene.fog = new THREE.FogExp2(0x8f8f8f, 0.02);
+
+const camera = new THREE.PerspectiveCamera(46, 9 / 16, 0.05, 300);
+
+// ---------- lights ----------
+// low warm sun behind the ball. Elevation is chosen so the 0.17 m ball throws a 0.6 m shadow toward the camera
+const sunElevation = Math.atan(0.17 / 0.6);
+const sunHorizontal = new THREE.Vector2(10, -20).normalize();
+const sun = new THREE.DirectionalLight(0xffbb70, 2.4);
+sun.position.set(sunHorizontal.x * Math.cos(sunElevation) * 20, Math.sin(sunElevation) * 20, sunHorizontal.y * Math.cos(sunElevation) * 20);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.radius = 5;
+sun.shadow.bias = -0.0005;
+sun.shadow.camera.left = -4; sun.shadow.camera.right = 4;
+sun.shadow.camera.top = 4; sun.shadow.camera.bottom = -4;
+sun.shadow.camera.near = 0.5; sun.shadow.camera.far = 40;
+scene.add(sun);
+
+scene.add(new THREE.HemisphereLight(0x8a94a8, 0x2a4a28, 0.6));
+
+// weak cool fill from the camera side so the laces are not pure black against the backlight
+const fillLight = new THREE.DirectionalLight(0x8a94a8, 0.35);
+fillLight.position.set(1, 2, 6);
+scene.add(fillLight);
+
+// ---------- textures ----------
+// soft round dot for dust and glow
+function makeSoftDotTexture() {
+  const canvas = makeCanvas(64, 64);
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(canvas);
+}
+const softDotTexture = makeSoftDotTexture();
+
+// cloud puff made of overlapping soft blobs
+function makeCloudTexture() {
+  const canvas = makeCanvas(256, 128);
+  const ctx = canvas.getContext('2d');
+  for (let i = 0; i < 14; i++) {
+    const x = 50 + seededRandom() * 156, y = 44 + seededRandom() * 40, radius = 30 + seededRandom() * 30;
+    const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+    gradient.addColorStop(0, 'rgba(255,255,255,0.35)');
+    gradient.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 256, 128);
+  }
+  return new THREE.CanvasTexture(canvas);
+}
+
+// turf colour map: mowing stripes, 4000 grass strokes, 2 white yard lines
+function makeTurfTexture() {
+  const W = 2048, H = 4096;   // 30 m x 60 m -> about 68 px per metre
+  const canvas = makeCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#2e6a2c';
+  ctx.fillRect(0, 0, W, H);
+  // mowing stripes every 4 m along z
+  ctx.fillStyle = '#36752f';
+  for (let y = 0; y < H; y += 546) ctx.fillRect(0, y, W, 273);
+  // 4000 short grass strokes
+  for (let i = 0; i < 4000; i++) {
+    const x = seededRandom() * W, y = seededRandom() * H;
+    ctx.strokeStyle = seededRandom() < 0.5 ? 'rgba(20,70,25,0.5)' : 'rgba(80,140,60,0.4)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (seededRandom() - 0.5) * 8, y - 10 - seededRandom() * 14); ctx.stroke();
+  }
+  // yard lines at x = -1.5 and x = 1.5, 0.15 m wide (about 10 px), running along z
+  ctx.fillStyle = '#f2f2ee';
+  for (const lineX of [-1.5, 1.5]) ctx.fillRect(((lineX + 15) / 30) * W - 5, 0, 10, H);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+// small tiling blade pattern used as a bump map for close-up turf detail
+function makeGrassBumpTexture() {
+  const canvas = makeCanvas(256, 256);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1500; i++) {
+    const x = seededRandom() * 256, y = seededRandom() * 256;
+    ctx.strokeStyle = seededRandom() < 0.5 ? '#b0b0b0' : '#505050';
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (seededRandom() - 0.5) * 6, y - 12); ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(30, 60);
+  return texture;
+}
+
+// ---------- field ----------
+// low natural bumps, flattened around the ball so it rests exactly on y = 0
+function fieldHeight(x, z) {
+  const noise = 0.5 + 0.25 * Math.sin(x * 2.3 + z * 0.7) * Math.sin(z * 1.9 - x * 0.4)
+                    + 0.25 * Math.sin(x * 9 + z * 7.3) * Math.sin(z * 8.1 - x * 5.2);
+  return 0.03 * noise * smoothstep(0.3, 1.2, Math.hypot(x, z));
+}
+
+const fieldGeometry = new THREE.PlaneGeometry(30, 60, 256, 256);
+fieldGeometry.rotateX(-Math.PI / 2);
+const fieldPositions = fieldGeometry.attributes.position;
+for (let i = 0; i < fieldPositions.count; i++) {
+  fieldPositions.setY(i, fieldHeight(fieldPositions.getX(i), fieldPositions.getZ(i)));
+}
+fieldGeometry.computeVertexNormals();
+const field = new THREE.Mesh(fieldGeometry, new THREE.MeshStandardMaterial({
+  map: makeTurfTexture(), bumpMap: makeGrassBumpTexture(), bumpScale: 0.8, roughness: 0.92
+}));
+field.receiveShadow = true;
+scene.add(field);
+
+// dark ground around the field out to the stadium
+const outerGround = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x24441f, roughness: 1 }));
+outerGround.rotation.x = -Math.PI / 2;
+outerGround.position.y = -0.03;
+outerGround.receiveShadow = true;
+scene.add(outerGround);
+
+// ---------- grass blades near the ball, swaying 0.02 m ----------
+const bladeTimeUniform = { value: 0 };
+const bladeGeometry = new THREE.ConeGeometry(0.005, 0.08, 3, 1);
+bladeGeometry.translate(0, 0.04, 0);
+const bladeMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 });
+bladeMaterial.onBeforeCompile = (shader) => {
+  shader.uniforms.uTime = bladeTimeUniform;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nuniform float uTime;')
+    .replace('#include <begin_vertex>', `
+      vec3 transformed = vec3(position);
+      // sway grows toward the blade tip, phase depends on blade position
+      float sway = sin(uTime * 1.6 + instanceMatrix[3].x * 4.0 + instanceMatrix[3].z * 3.0) * 0.02 * (position.y / 0.08);
+      transformed.x += sway;`);
+};
+const BLADE_COUNT = 7000;
+const blades = new THREE.InstancedMesh(bladeGeometry, bladeMaterial, BLADE_COUNT);
+const bladeDummy = new THREE.Object3D();
+const bladeColor = new THREE.Color();
+for (let i = 0; i < BLADE_COUNT; i++) {
+  let x, z;
+  do { x = randomBetween(-2.2, 2.2); z = randomBetween(-1.5, 5); } while (Math.hypot(x, z) < 0.25);   // keep the ball area clear
+  bladeDummy.position.set(x, fieldHeight(x, z), z);
+  bladeDummy.rotation.y = Math.random() * 6.28;
+  bladeDummy.scale.set(1, randomBetween(0.7, 1.2), 1);
+  bladeDummy.updateMatrix();
+  blades.setMatrixAt(i, bladeDummy.matrix);
+  bladeColor.setHex(0x2e6a2c).offsetHSL(randomBetween(-0.02, 0.02), 0, randomBetween(-0.05, 0.06));
+  blades.setColorAt(i, bladeColor);
+}
+scene.add(blades);
+
+// ---------- football ----------
+function makeBallColorTexture() {
+  const canvas = makeCanvas(512, 512);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#6b3a1e';
+  ctx.fillRect(0, 0, 512, 512);
+  // one white stripe near each pointed end (v runs pole to pole)
+  ctx.fillStyle = '#f0ede4';
+  ctx.fillRect(0, 512 * 0.1, 512, 10);
+  ctx.fillRect(0, 512 * 0.9 - 10, 512, 10);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function makePebbleBumpTexture() {
+  const canvas = makeCanvas(256, 256);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3500; i++) {
+    const x = seededRandom() * 256, y = seededRandom() * 256, radius = 1 + seededRandom() * 2;
+    const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+    gradient.addColorStop(0, '#c8c8c8');
+    gradient.addColorStop(1, '#808080');
+    ctx.fillStyle = gradient;
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, 6.28); ctx.fill();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(6, 3);
+  return texture;
+}
+
+// radius of the ball surface at a position along its long axis (x), used for the shape and for the laces
+const BALL_HALF_LENGTH = 0.14, BALL_RADIUS = 0.085;
+function ballRadiusAt(x) {
+  const along = x / BALL_HALF_LENGTH;
+  return Math.sqrt(Math.max(0, 1 - along * along)) * BALL_RADIUS * (1 - 0.3 * Math.abs(along) ** 3);
+}
+
+const ballGeometry = new THREE.SphereGeometry(1, 64, 48);
+const ballPositions = ballGeometry.attributes.position;
+for (let i = 0; i < ballPositions.count; i++) {
+  // sphere pole axis (y) becomes the long axis (x); ends are pulled into points
+  const longAxis = ballPositions.getY(i), sideA = ballPositions.getX(i), sideB = ballPositions.getZ(i);
+  const taper = 1 - 0.3 * Math.abs(longAxis) ** 3;
+  ballPositions.setXYZ(i, longAxis * BALL_HALF_LENGTH, sideA * BALL_RADIUS * taper, sideB * BALL_RADIUS * taper);
+}
+ballGeometry.computeVertexNormals();
+
+const football = new THREE.Group();
+const ballBody = new THREE.Mesh(ballGeometry, new THREE.MeshStandardMaterial({
+  map: makeBallColorTexture(), bumpMap: makePebbleBumpTexture(), bumpScale: 1.5, roughness: 0.55
+}));
+ballBody.castShadow = true;
+ballBody.receiveShadow = true;
+football.add(ballBody);
+
+// 5 laces, each 0.04 m long, across a 0.12 m seam on the +Z face
+const laceMaterial = new THREE.MeshStandardMaterial({ color: 0xf2f0e8, roughness: 0.7 });
+for (let i = 0; i < 5; i++) {
+  const laceX = -0.06 + i * 0.03;
+  const laceZ = ballRadiusAt(laceX) + 0.002;
+  const laceCurve = new THREE.LineCurve3(new THREE.Vector3(laceX, -0.02, laceZ), new THREE.Vector3(laceX, 0.02, laceZ));
+  const lace = new THREE.Mesh(new THREE.TubeGeometry(laceCurve, 4, 0.004, 8), laceMaterial);
+  lace.castShadow = true;
+  football.add(lace);
+}
+// thin seam line the laces cross
+const seamCurve = new THREE.LineCurve3(new THREE.Vector3(-0.07, 0, ballRadiusAt(0) + 0.001), new THREE.Vector3(0.07, 0, ballRadiusAt(0) + 0.001));
+football.add(new THREE.Mesh(new THREE.TubeGeometry(seamCurve, 4, 0.002, 6), laceMaterial));
+
+football.position.set(0, 0.085, 0);
+football.rotation.y = THREE.MathUtils.degToRad(20);
+scene.add(football);
+
+// ---------- seat, step and scarf ----------
+const seatGroup = new THREE.Group();
+seatGroup.position.set(-0.8, 0.5, 1.8);   // origin of the group = top of the concrete step
+scene.add(seatGroup);
+
+// concrete step, 0.6 m wide
+const step = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.5, 0.6), new THREE.MeshStandardMaterial({ color: 0xaaa398, roughness: 0.95 }));
+step.position.y = -0.25;
+step.castShadow = true; step.receiveShadow = true;
+seatGroup.add(step);
+
+// beveled gray plastic seat
+const seatMaterial = new THREE.MeshStandardMaterial({ color: 0x7c7f84, roughness: 0.5 });
+const seatShape = new THREE.Shape();
+seatShape.moveTo(-0.225, -0.225); seatShape.lineTo(0.225, -0.225); seatShape.lineTo(0.225, 0.225); seatShape.lineTo(-0.225, 0.225); seatShape.closePath();
+const seatExtrudeSettings = { depth: 0.04, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 3 };
+const seatPanGeometry = new THREE.ExtrudeGeometry(seatShape, seatExtrudeSettings);
+seatPanGeometry.rotateX(-Math.PI / 2);
+const seatPan = new THREE.Mesh(seatPanGeometry, seatMaterial);
+seatPan.position.set(0, 0.04, 0);
+seatPan.castShadow = true; seatPan.receiveShadow = true;
+seatGroup.add(seatPan);
+const seatBack = new THREE.Mesh(new THREE.ExtrudeGeometry(seatShape, seatExtrudeSettings), seatMaterial);   // 0.45 wide, 0.45 tall
+seatBack.position.set(0, 0.29, 0.2);
+seatBack.castShadow = true; seatBack.receiveShadow = true;
+seatGroup.add(seatBack);
+
+// scarf: 1.2 m x 0.12 m strip with crimson and white stripes
+function makeScarfTexture() {
+  const canvas = makeCanvas(1200, 120);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#8f1a2c';
+  ctx.fillRect(0, 0, 1200, 120);
+  ctx.fillStyle = '#f0f0f0';
+  for (let x = 100; x < 1200; x += 200) ctx.fillRect(x, 0, 50, 120);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+const scarfGeometry = new THREE.PlaneGeometry(1.2, 0.12, 60, 4);
+const scarfPositions = scarfGeometry.attributes.position;
+// remember each vertex's distance along the strip (s) and across it (w)
+const scarfAlong = [], scarfAcross = [];
+for (let i = 0; i < scarfPositions.count; i++) {
+  scarfAlong.push(scarfPositions.getX(i) + 0.6);
+  scarfAcross.push(scarfPositions.getY(i));
+}
+// shape the strip over the seat back, with folds and a small breeze flutter
+function poseScarf(time) {
+  for (let i = 0; i < scarfPositions.count; i++) {
+    const s = scarfAlong[i], w = scarfAcross[i];
+    const fromTop = s - 0.6;                       // negative = front side, positive = back side
+    const drop = Math.abs(fromTop) - 0.06;         // how far down the seat back this point hangs
+    let y, z;
+    if (drop < 0) {                                 // arc over the top of the seat back
+      y = 0.55 + 0.02 * (1 - (fromTop / 0.06) ** 2);
+      z = 0.2 + fromTop;
+    } else if (fromTop > 0) {                       // hangs behind the seat, then rests on the step
+      y = Math.max(0.01, 0.55 - drop);
+      z = 0.26 + Math.max(0, drop - 0.54) * 0.6;
+    } else {                                        // hangs in front, then rests on the seat pan
+      y = Math.max(0.09, 0.55 - drop);
+      z = 0.14 - Math.max(0, drop - 0.46) * 0.9;
+    }
+    const hangWeight = Math.min(1, Math.max(0, drop) / 0.5);
+    const side = fromTop > 0 ? 1 : -1;
+    z += 0.012 * Math.sin(s * 22 + w * 20) * hangWeight;                                      // static folds
+    z += side * 0.04 * hangWeight * (0.5 + 0.5 * Math.sin(time * 2.2 + s * 7));              // breeze flutter
+    scarfPositions.setXYZ(i, 0.08 + w, y, z);
+  }
+  scarfPositions.needsUpdate = true;
+  scarfGeometry.computeVertexNormals();
+}
+poseScarf(0);
+const scarf = new THREE.Mesh(scarfGeometry, new THREE.MeshStandardMaterial({
+  map: makeScarfTexture(), roughness: 0.9, side: THREE.DoubleSide
+}));
+scarf.castShadow = true;
+seatGroup.add(scarf);
+
+// ---------- stadium bowl ----------
+// seat texture: smooth crimson columns and rows, 3 concrete aisles
+function makeSeatsTexture() {
+  const W = 2048, H = 256;
+  const canvas = makeCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  for (let x = 0; x < W; x++) {
+    const shade = 0.5 + 0.5 * Math.sin(x * 0.4);
+    ctx.fillStyle = `rgb(${Math.round(110 + 22 * shade)},${Math.round(14 + 6 * shade)},${Math.round(28 + 8 * shade)})`;
+    ctx.fillRect(x, 0, 1, H);
+  }
+  // soft horizontal rows
+  for (let y = 0; y < H; y += 16) {
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(0, y, W, 3);
+  }
+  // 3 aisles
+  ctx.fillStyle = '#aaa398';
+  for (const aisleU of [0.25, 0.5, 0.75]) ctx.fillRect(aisleU * W - 20, 0, 40, H);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+const bowlAngle = THREE.MathUtils.degToRad(220);
+function makeLathe(profilePoints, material) {
+  const points = profilePoints.map(([radius, height]) => new THREE.Vector2(radius, height));
+  // sweep 220 degrees centred on the -Z direction (phi = PI points to -Z)
+  const mesh = new THREE.Mesh(new THREE.LatheGeometry(points, 128, Math.PI - bowlAngle / 2, bowlAngle), material);
+  mesh.position.set(0, 0, -20);
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+const seatsMaterial = new THREE.MeshStandardMaterial({ map: makeSeatsTexture(), roughness: 0.85, side: THREE.DoubleSide });
+const concreteMaterial = new THREE.MeshStandardMaterial({ color: 0xaaa398, roughness: 0.95, side: THREE.DoubleSide });
+makeLathe([[28, 1.5], [30, 2], [44, 18]], seatsMaterial);                              // raked seating, radius 28 m, 18 m tall
+makeLathe([[27.9, 0], [27.9, 1.6], [28.1, 1.6], [28.1, 0]], concreteMaterial);          // low wall at the bottom
+makeLathe([[43.5, 17.6], [45.5, 17.6], [45.5, 18.8], [43.5, 18.8], [43.5, 17.6]], concreteMaterial);   // concrete rim
+
+// ---------- light towers ----------
+const towerGlows = [], towerHeadMaterials = [], towerSpots = [];
+for (const towerX of [-14, 14]) {
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.4, 24, 12), new THREE.MeshStandardMaterial({ color: 0x70747a, roughness: 0.6, metalness: 0.4 }));
+  pole.position.set(towerX, 12, -18);
+  scene.add(pole);
+
+  const head = new THREE.Group();
+  head.position.set(towerX, 24, -18);
+  head.lookAt(0, 10, 0);   // discs face the field
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(3, 3, 0.3), new THREE.MeshStandardMaterial({ color: 0x40444a, roughness: 0.7 }));
+  head.add(frame);
+  const discMaterial = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xfff0d0, emissiveIntensity: 0 });
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.3, 16), discMaterial);   // 16 small emissive discs
+      disc.position.set(-1.05 + col * 0.7, -1.05 + row * 0.7, 0.17);
+      head.add(disc);
+    }
+  }
+  towerHeadMaterials.push(discMaterial);
+  // soft glow sprite
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: softDotTexture, color: 0xfff1d0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+  glow.scale.set(10, 10, 1);
+  glow.position.z = 0.6;
+  head.add(glow);
+  towerGlows.push(glow);
+  scene.add(head);
+
+  // a spot light so the lit tower actually changes the light on the field
+  const spot = new THREE.SpotLight(0xfff0d8, 0, 0, 0.5, 1, 2);
+  spot.position.set(towerX, 24, -18);
+  spot.target.position.set(0, 0, 0);
+  scene.add(spot, spot.target);
+  towerSpots.push(spot);
+}
+
+// ---------- sky: clouds and the golden gap ----------
+// golden gap sits just above the stadium rim so it is visible; it fades out over the scene
+const gapCanvas = makeCanvas(8, 64);
+const gapCtx = gapCanvas.getContext('2d');
+const gapGradient = gapCtx.createLinearGradient(0, 0, 0, 64);
+gapGradient.addColorStop(0, 'rgba(255,176,96,0)');
+gapGradient.addColorStop(0.5, 'rgba(255,176,96,1)');
+gapGradient.addColorStop(1, 'rgba(255,176,96,0)');
+gapCtx.fillStyle = gapGradient;
+gapCtx.fillRect(0, 0, 8, 64);
+const goldenGap = new THREE.Mesh(new THREE.PlaneGeometry(400, 6), new THREE.MeshBasicMaterial({
+  map: new THREE.CanvasTexture(gapCanvas), transparent: true, depthWrite: false, fog: false
+}));
+goldenGap.position.set(6, 28, -95);
+scene.add(goldenGap);
+
+// 100 instanced soft cloud sprites, drifting +X at 0.3 m/s
+const CLOUD_COUNT = 100, CLOUD_WRAP_WIDTH = 100;
+const clouds = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+  map: makeCloudTexture(), color: 0x6e7380, transparent: true, opacity: 0.9, depthWrite: false, fog: false
+}), CLOUD_COUNT);
+const cloudBase = [];
+for (let i = 0; i < CLOUD_COUNT; i++) {
+  cloudBase.push({ x: randomBetween(-50, 50), y: randomBetween(26, 46), z: randomBetween(-90, -72), scale: randomBetween(14, 30) });
+}
+const cloudDummy = new THREE.Object3D();
+function updateClouds(time) {
+  for (let i = 0; i < CLOUD_COUNT; i++) {
+    const cloud = cloudBase[i];
+    const driftedX = ((cloud.x + 0.3 * time + CLOUD_WRAP_WIDTH / 2) % CLOUD_WRAP_WIDTH) - CLOUD_WRAP_WIDTH / 2;
+    cloudDummy.position.set(driftedX, cloud.y, cloud.z);
+    cloudDummy.scale.set(cloud.scale, cloud.scale * 0.5, 1);
+    cloudDummy.updateMatrix();
+    clouds.setMatrixAt(i, cloudDummy.matrix);
+  }
+  clouds.instanceMatrix.needsUpdate = true;
+}
+scene.add(clouds);
+
+// ---------- dust motes ----------
+const dustMotes = [];
+for (let i = 0; i < 40; i++) {
+  const mote = new THREE.Sprite(new THREE.SpriteMaterial({ map: softDotTexture, color: 0xffd9a0, transparent: true, opacity: 0.5, depthWrite: false, fog: false }));
+  mote.scale.set(0.012, 0.012, 1);
+  const base = new THREE.Vector3(randomBetween(-1.5, 1.5), randomBetween(0.1, 1.2), randomBetween(-0.5, 4));
+  mote.userData = { base, phase: Math.random() * 6.28 };
+  mote.position.copy(base);
+  scene.add(mote);
+  dustMotes.push(mote);
+}
+
+// ---------- camera path ----------
+// positions at 0, 3, 7 and 10 s of the 10 s timeline; looks at the ball the whole time
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.4, 0.5, 4.6),
+  new THREE.Vector3(0.3, 0.4, 3.4),
+  new THREE.Vector3(-0.1, 0.3, 2.2),
+  new THREE.Vector3(-0.3, 0.25, 1.4)
+], false, 'centripetal');
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 0.3, 0),
+  new THREE.Vector3(0, 0.25, 0),
+  new THREE.Vector3(0, 0.18, 0),
+  new THREE.Vector3(0, 0.1, 0)
+]);
+// one smooth ease-in and ease-out over the whole move
+const easeInOut = (x) => x * x * x * (x * (x * 6 - 15) + 10);
+
+// ---------- post processing ----------
+const composerTarget = new THREE.WebGLRenderTarget(WIDTH, HEIGHT, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.setSize(WIDTH, HEIGHT);
+composer.addPass(new RenderPass(scene, camera));
+
+// depth of field: focus on the laces, soft background
+const depthOfFieldPass = new BokehPass(scene, camera, { focus: 4, aperture: 0.02, maxblur: 0.01 });
+composer.addPass(depthOfFieldPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(WIDTH, HEIGHT), 0.4, 0.4, 1.1);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// grade: gentle vignette, fine film grain, fade in and out
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime; uniform float uFade; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      float vignette = smoothstep(0.95, 0.35, distance(vUv, vec2(0.5)));
+      color.rgb *= mix(0.75, 1.0, vignette);
+      color.rgb += (hash(vUv * 1000.0 + fract(uTime) * 50.0) - 0.5) * 0.03;
+      gl_FragColor = vec4(color.rgb * uFade, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- master clock: everything below derives from t ----------
+const laceFocusPoint = new THREE.Vector3(0, 0.085, 0.085);
+const startTimeMs = performance.now();
+
+function renderFrame() {
+  const t = ((performance.now() - startTimeMs) / 1000) % SCENE_DURATION_SECONDS;
+  const progress = t / SCENE_DURATION_SECONDS;   // 0 to 1 over the scene
+
+  // camera: eased position on the curve plus tiny handheld sway
+  const pathProgress = easeInOut(progress);
+  camera.position.copy(cameraPositionCurve.getPoint(pathProgress));
+  camera.position.x += Math.sin(t * 1.3) * 0.003;
+  camera.position.y += Math.sin(t * 1.7) * 0.002;
+  camera.lookAt(cameraLookCurve.getPoint(pathProgress));
+  depthOfFieldPass.uniforms['focus'].value = camera.position.distanceTo(laceFocusPoint);
+
+  // lighting: sun fades 2.4 -> 0.8, golden gap fades out
+  const fadeProgress = smoothstep(0, 1, progress);
+  sun.intensity = 2.4 + (0.8 - 2.4) * fadeProgress;
+  goldenGap.material.opacity = 1 - fadeProgress;
+
+  // light towers turn on one after the other in the last 3 seconds
+  const towerOnAmounts = [smoothstep(0.58, 0.76, progress), smoothstep(0.68, 0.86, progress)];
+  for (let i = 0; i < 2; i++) {
+    towerHeadMaterials[i].emissiveIntensity = towerOnAmounts[i] * 2.5;
+    towerGlows[i].material.opacity = towerOnAmounts[i] * 0.6;
+    towerSpots[i].intensity = towerOnAmounts[i] * 900;
+  }
+
+  // motion
+  bladeTimeUniform.value = t;
+  poseScarf(t);
+  updateClouds(t);
+  for (const mote of dustMotes) {
+    const { base, phase } = mote.userData;
+    mote.position.set(base.x + Math.sin(t * 0.5 + phase) * 0.1, base.y + Math.sin(t * 0.7 + phase) * 0.06, base.z + Math.cos(t * 0.4 + phase) * 0.1);
+  }
+
+  // grade pass: short fade in at the start and fade out at the end
+  gradePass.uniforms.uTime.value = t;
+  gradePass.uniforms.uFade.value = smoothstep(0, 0.04, progress) * (1 - smoothstep(0.96, 1, progress));
+
+  composer.render();
+  requestAnimationFrame(renderFrame);
+}
+renderFrame();
+</script>
+</body>
+</html>

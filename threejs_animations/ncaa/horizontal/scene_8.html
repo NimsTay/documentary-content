@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Trophy Room</title>
+<style>
+  /* black bars around a centered 16:9 canvas */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- timing ----------
+// The video lasts 19.44 s. The choreography was written for 15 s, so choreoTime is stretched onto the video clock.
+const VIDEO_DURATION = 19.44;
+const CHOREO_DURATION = 15;
+const startTimeMs = performance.now();
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// ---------- scene ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070405);
+scene.fog = new THREE.FogExp2(0x120a0c, 0.03);
+
+// 50 mm lens on a full frame sensor is about 27 degrees vertical fov
+const camera = new THREE.PerspectiveCamera(27, 16 / 9, 0.05, 30);
+
+// environment only used for reflections on glass, gold and floor
+const pmrem = new THREE.PMREMGenerator(renderer);
+const environmentTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// ---------- helper textures ----------
+// grey noise canvas, used as fabric grain and bump
+function makeNoiseCanvas(baseHex, noiseAmount) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 512, 512);
+  const image = ctx.getImageData(0, 0, 512, 512);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const grain = (Math.random() - 0.5) * noiseAmount;
+    image.data[i] += grain;
+    image.data[i + 1] += grain;
+    image.data[i + 2] += grain;
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+// grey canvas with many tiny short lines, used as a scratch bump map for gold
+function makeScratchCanvas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 400; i++) {
+    const startX = Math.random() * 512;
+    const startY = Math.random() * 512;
+    const angle = Math.random() * Math.PI;
+    const length = 5 + Math.random() * 25;
+    ctx.strokeStyle = Math.random() < 0.5 ? '#a0a0a0' : '#606060';
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(startX + Math.cos(angle) * length, startY + Math.sin(angle) * length);
+    ctx.stroke();
+  }
+  return canvas;
+}
+
+// light grey floor planks, tinted dark by the material color
+function makePlankCanvas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  for (let i = 0; i < 8; i++) {
+    const shade = 190 + Math.random() * 65;
+    ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+    ctx.fillRect(i * 64, 0, 64, 512);
+    ctx.fillStyle = '#777';
+    ctx.fillRect(i * 64, 0, 2, 512);
+  }
+  return canvas;
+}
+
+function canvasToTexture(canvas, repeatX, repeatY) {
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(repeatX, repeatY);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// ---------- materials ----------
+const velvetMaterial = new THREE.MeshStandardMaterial({
+  color: 0xffffff, roughness: 1.0,
+  map: canvasToTexture(makeNoiseCanvas('#5a1018', 40), 4, 2),
+  bumpMap: canvasToTexture(makeNoiseCanvas('#808080', 120), 8, 4), bumpScale: 1.5
+});
+
+const woodMaterial = new THREE.MeshStandardMaterial({
+  color: 0x4a2a18, roughness: 0.45, envMap: environmentTexture, envMapIntensity: 0.2
+});
+
+const floorMaterial = new THREE.MeshStandardMaterial({
+  color: 0x1a1410, roughness: 0.3, map: canvasToTexture(makePlankCanvas(), 3, 3),
+  envMap: environmentTexture, envMapIntensity: 0.25
+});
+
+const scratchTexture = canvasToTexture(makeScratchCanvas(), 1, 1);
+const goldMaterial = new THREE.MeshStandardMaterial({
+  color: 0xd4a73a, metalness: 1.0, roughness: 0.25,
+  bumpMap: scratchTexture, bumpScale: 0.4,
+  envMap: environmentTexture, envMapIntensity: 0.35
+});
+
+const crystalMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xeaf4ff, transmission: 0.95, roughness: 0.05, thickness: 0.08, ior: 1.45,
+  envMap: environmentTexture, envMapIntensity: 0.6
+});
+
+// ---------- room: floor and wall ----------
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), floorMaterial);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(6, 3), velvetMaterial);
+wall.position.set(0, 1.5, -0.4);
+wall.receiveShadow = true;
+scene.add(wall);
+
+// ---------- framed blank panel on the wall ----------
+const panelOuterShape = new THREE.Shape();
+panelOuterShape.moveTo(-0.6, -0.4);
+panelOuterShape.lineTo(0.6, -0.4);
+panelOuterShape.lineTo(0.6, 0.4);
+panelOuterShape.lineTo(-0.6, 0.4);
+panelOuterShape.closePath();
+const panelHole = new THREE.Path();
+panelHole.moveTo(-0.53, -0.33);
+panelHole.lineTo(-0.53, 0.33);
+panelHole.lineTo(0.53, 0.33);
+panelHole.lineTo(0.53, -0.33);
+panelHole.closePath();
+panelOuterShape.holes.push(panelHole);
+const panelFrameGeometry = new THREE.ExtrudeGeometry(panelOuterShape, {
+  depth: 0.03, bevelEnabled: true, bevelSize: 0.01, bevelThickness: 0.01, bevelSegments: 2
+});
+panelFrameGeometry.translate(0, 0, -0.015);
+const panelFrame = new THREE.Mesh(panelFrameGeometry, woodMaterial);
+panelFrame.position.set(2.2, 1.6, -0.35);
+panelFrame.castShadow = panelFrame.receiveShadow = true;
+scene.add(panelFrame);
+
+// the blank canvas inside the frame
+const panelBlank = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.06, 0.66),
+  new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.9 })
+);
+panelBlank.position.set(2.2, 1.6, -0.37);
+scene.add(panelBlank);
+
+// ---------- display case ----------
+// wooden plinth under the glass
+const plinth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.86, 0.6), woodMaterial);
+plinth.position.set(0, 0.43, 0);
+plinth.castShadow = plinth.receiveShadow = true;
+scene.add(plinth);
+
+// one square bar with beveled edges, 0.04 m wide, centered on its own origin, running along z
+function makeBeveledBarGeometry(barLength) {
+  const bevel = 0.004;
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.016, -0.016);
+  shape.lineTo(0.016, -0.016);
+  shape.lineTo(0.016, 0.016);
+  shape.lineTo(-0.016, 0.016);
+  shape.closePath();
+  const depth = barLength - 2 * bevel;
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2
+  });
+  geometry.translate(0, 0, -depth / 2);
+  return geometry;
+}
+
+function addBar(barLength, axis, x, y, z) {
+  const geometry = makeBeveledBarGeometry(barLength);
+  if (axis === 'y') geometry.rotateX(Math.PI / 2);
+  if (axis === 'x') geometry.rotateY(Math.PI / 2);
+  const bar = new THREE.Mesh(geometry, woodMaterial);
+  bar.position.set(x, y, z);
+  bar.castShadow = bar.receiveShadow = true;
+  scene.add(bar);
+}
+
+// 4 vertical posts, then top and bottom rails along x and z
+const postX = 1.58, postZ = 0.28;
+for (const x of [-postX, postX]) {
+  for (const z of [-postZ, postZ]) addBar(2.2, 'y', x, 1.1, z);
+}
+for (const railY of [0.88, 2.18]) {
+  for (const z of [-postZ, postZ]) addBar(3.2, 'x', 0, railY, z);
+  for (const x of [-postX, postX]) addBar(0.6, 'z', x, railY, 0);
+}
+
+// glass front: thin plane with a slight reflection
+const glassWidth = 3.12, glassHeight = 1.3, glassCenterY = 1.53;
+const glassFront = new THREE.Mesh(
+  new THREE.PlaneGeometry(glassWidth, glassHeight),
+  new THREE.MeshPhysicalMaterial({
+    color: 0xeaf4ff, transparent: true, opacity: 0.06, roughness: 0.05,
+    envMap: environmentTexture, envMapIntensity: 0.7, depthWrite: false, side: THREE.DoubleSide
+  })
+);
+glassFront.position.set(0, glassCenterY, 0.3);
+scene.add(glassFront);
+
+// glints: bright diagonal streaks sliding across the glass at 0.3 m per second
+const glintUniforms = { uTime: { value: 0 }, uLight: { value: 0 } };
+const glintStreaks = new THREE.Mesh(
+  new THREE.PlaneGeometry(glassWidth, glassHeight),
+  new THREE.ShaderMaterial({
+    uniforms: glintUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec2 vGlassPosition;
+      void main() {
+        vGlassPosition = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uLight;
+      varying vec2 vGlassPosition;
+      float streak(float coordinate, float center, float width) {
+        float distanceToCenter = (coordinate - center) / width;
+        return exp(-distanceToCenter * distanceToCenter);
+      }
+      void main() {
+        // diagonal coordinate across the glass
+        float diagonal = vGlassPosition.x - 0.6 * vGlassPosition.y;
+        // streak center moves 0.3 m per second and wraps around
+        float center1 = mod(0.3 * uTime, 4.8) - 2.4;
+        float center2 = mod(0.3 * uTime + 2.4, 4.8) - 2.4;
+        float glint = streak(diagonal, center1, 0.12) + 0.6 * streak(diagonal, center2, 0.06);
+        gl_FragColor = vec4(vec3(1.0, 0.92, 0.75) * glint * 0.16 * uLight, 1.0);
+      }`
+  })
+);
+glintStreaks.position.set(0, glassCenterY, 0.302);
+scene.add(glintStreaks);
+
+// ---------- shelves ----------
+// shelf: 3.0 wide, 0.5 deep, 0.04 thick, beveled edges
+const shelfShape = new THREE.Shape();
+shelfShape.moveTo(-1.49, -0.24);
+shelfShape.lineTo(1.49, -0.24);
+shelfShape.lineTo(1.49, 0.24);
+shelfShape.lineTo(-1.49, 0.24);
+shelfShape.closePath();
+const shelfGeometry = new THREE.ExtrudeGeometry(shelfShape, {
+  depth: 0.03, bevelEnabled: true, bevelSize: 0.01, bevelThickness: 0.005, bevelSegments: 2
+});
+shelfGeometry.rotateX(-Math.PI / 2); // extrusion now points up
+const shelfHeights = [0.9, 1.5];
+for (const shelfY of shelfHeights) {
+  const shelf = new THREE.Mesh(shelfGeometry, woodMaterial);
+  shelf.position.set(0, shelfY - 0.02, 0);
+  // shelves do not cast shadows so the upper shelf never blocks light to the lower trophies
+  shelf.receiveShadow = true;
+  scene.add(shelf);
+}
+const shelfTopOffset = 0.02; // trophies stand on the top face of the shelf
+
+// ---------- trophies ----------
+// stepped pedestal: 3 rings, 0.18 m wide at the base
+const pedestalProfile = [
+  [0.0, 0.0], [0.09, 0.0], [0.09, 0.02], [0.08, 0.02], [0.08, 0.05],
+  [0.07, 0.05], [0.07, 0.08], [0.05, 0.08], [0.05, 0.12], [0.0, 0.12]
+].map(([radius, height]) => new THREE.Vector2(radius, height));
+const pedestalGeometry = new THREE.LatheGeometry(pedestalProfile, 40);
+
+// football body radius at a given height along its 0.28 m length
+const footballHalfLength = 0.14;
+function footballRadiusAt(heightAlongBall) {
+  const normalized = heightAlongBall / footballHalfLength;
+  return 0.075 * Math.pow(Math.max(1 - normalized * normalized, 0), 0.6) + 0.001;
+}
+
+const footballProfile = [];
+for (let i = 0; i <= 24; i++) {
+  const heightAlongBall = -footballHalfLength + (i / 24) * 2 * footballHalfLength;
+  footballProfile.push(new THREE.Vector2(footballRadiusAt(heightAlongBall), heightAlongBall));
+}
+const footballGeometry = new THREE.LatheGeometry(footballProfile, 36);
+
+// 4 gold lace bands: tubes that wrap across the front of the ball
+const laceHeights = [-0.045, -0.015, 0.015, 0.045];
+const laceGeometries = laceHeights.map((laceY) => {
+  const radius = footballRadiusAt(laceY) + 0.002;
+  const points = [];
+  for (let i = 0; i <= 8; i++) {
+    const angle = -0.55 + (i / 8) * 1.1;
+    points.push(new THREE.Vector3(radius * Math.sin(angle), laceY, radius * Math.cos(angle)));
+  }
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 12, 0.004, 6);
+});
+// the spine of the laces
+const spinePoints = [];
+for (let y = -0.06; y <= 0.061; y += 0.02) {
+  spinePoints.push(new THREE.Vector3(0, y, footballRadiusAt(y) + 0.002));
+}
+const spineGeometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(spinePoints), 12, 0.003, 6);
+
+const ringGeometry = new THREE.TorusGeometry(0.055, 0.008, 12, 32);
+
+function makeTrophy() {
+  const trophy = new THREE.Group();
+
+  const pedestal = new THREE.Mesh(pedestalGeometry, woodMaterial);
+  pedestal.castShadow = pedestal.receiveShadow = true;
+  trophy.add(pedestal);
+
+  const goldRing = new THREE.Mesh(ringGeometry, goldMaterial);
+  goldRing.rotation.x = Math.PI / 2;
+  goldRing.position.y = 0.125;
+  goldRing.castShadow = true;
+  trophy.add(goldRing);
+
+  // football leaned toward the viewer
+  const football = new THREE.Group();
+  football.position.y = 0.32;
+  football.rotation.x = 0.5;
+  const glassBall = new THREE.Mesh(footballGeometry, crystalMaterial);
+  football.add(glassBall);
+  for (const laceGeometry of [...laceGeometries, spineGeometry]) {
+    const lace = new THREE.Mesh(laceGeometry, goldMaterial);
+    lace.castShadow = true;
+    football.add(lace);
+  }
+  trophy.add(football);
+  return trophy;
+}
+
+// 6 trophies: 3 per shelf
+const trophyColumnsX = [-0.9, 0, 0.9];
+for (const shelfY of shelfHeights) {
+  for (const trophyX of trophyColumnsX) {
+    const trophy = makeTrophy();
+    trophy.position.set(trophyX, shelfY + shelfTopOffset, 0);
+    scene.add(trophy);
+  }
+}
+
+// ---------- lights ----------
+scene.add(new THREE.AmbientLight(0x1a1015, 0.2));
+
+const rimLight = new THREE.PointLight(0xaa2030, 8, 0, 2);
+rimLight.position.set(2, 1.5, -0.2);
+scene.add(rimLight);
+
+// 6 spotlights, one per trophy. start time makes the left-to-right wave
+const spotInfos = [];
+shelfHeights.forEach((shelfY, rowIndex) => {
+  trophyColumnsX.forEach((trophyX, columnIndex) => {
+    const spot = new THREE.SpotLight(0xfff0d0, 0, 0, 0.3, 0.8, 2);
+    spot.position.set(trophyX, 2.8, 0.6);
+    spot.target.position.set(trophyX, shelfY + 0.27, 0);
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(1024, 1024);
+    spot.shadow.camera.near = 0.5;
+    spot.shadow.camera.far = 6;
+    spot.shadow.radius = 5;
+    spot.shadow.bias = -0.0005;
+    spot.shadow.normalBias = 0.02;
+    scene.add(spot, spot.target);
+    spotInfos.push({
+      spot,
+      startTime: columnIndex * 1.8 + rowIndex * 0.6, // all 6 are on by 5.4 s
+      isFinalSpot: rowIndex === 1 && columnIndex === 2 // top right trophy
+    });
+  });
+});
+const lightRampSeconds = 1.2;
+
+// ---------- dust motes: billboard quads drifting at 0.03 m per second ----------
+const motesPerSpot = 40;
+const moteCount = motesPerSpot * spotInfos.length;
+const moteGeometry = new THREE.InstancedBufferGeometry();
+moteGeometry.index = new THREE.PlaneGeometry(1, 1).index;
+moteGeometry.setAttribute('position', new THREE.PlaneGeometry(1, 1).getAttribute('position'));
+const moteOffsets = new Float32Array(moteCount * 3);
+const moteDirections = new Float32Array(moteCount * 3);
+const moteSeeds = new Float32Array(moteCount);
+const moteStartTimes = new Float32Array(moteCount);
+spotInfos.forEach((info, spotIndex) => {
+  const lightPosition = info.spot.position;
+  const axis = info.spot.target.position.clone().sub(lightPosition);
+  const axisDirection = axis.clone().normalize();
+  const sideA = new THREE.Vector3().crossVectors(axisDirection, new THREE.Vector3(1, 0, 0)).normalize();
+  const sideB = new THREE.Vector3().crossVectors(axisDirection, sideA).normalize();
+  for (let m = 0; m < motesPerSpot; m++) {
+    const i = spotIndex * motesPerSpot + m;
+    // random point inside the cone: along the axis, within 60 percent of the cone radius
+    const alongAxis = 0.35 + Math.random() * 0.6;
+    const coneRadius = Math.tan(0.3) * axis.length() * alongAxis * 0.6 * Math.sqrt(Math.random());
+    const spinAngle = Math.random() * Math.PI * 2;
+    const point = lightPosition.clone()
+      .addScaledVector(axis, alongAxis)
+      .addScaledVector(sideA, Math.cos(spinAngle) * coneRadius)
+      .addScaledVector(sideB, Math.sin(spinAngle) * coneRadius);
+    moteOffsets.set([point.x, point.y, point.z], i * 3);
+    const drift = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+    moteDirections.set([drift.x, drift.y, drift.z], i * 3);
+    moteSeeds[i] = Math.random();
+    moteStartTimes[i] = info.startTime;
+  }
+});
+moteGeometry.setAttribute('aOffset', new THREE.InstancedBufferAttribute(moteOffsets, 3));
+moteGeometry.setAttribute('aDirection', new THREE.InstancedBufferAttribute(moteDirections, 3));
+moteGeometry.setAttribute('aSeed', new THREE.InstancedBufferAttribute(moteSeeds, 1));
+moteGeometry.setAttribute('aStartTime', new THREE.InstancedBufferAttribute(moteStartTimes, 1));
+moteGeometry.instanceCount = moteCount;
+
+const moteUniforms = { uTime: { value: 0 }, uChoreoTime: { value: 0 } };
+const motes = new THREE.Mesh(moteGeometry, new THREE.ShaderMaterial({
+  uniforms: moteUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    uniform float uTime;
+    uniform float uChoreoTime;
+    attribute vec3 aOffset;
+    attribute vec3 aDirection;
+    attribute float aSeed;
+    attribute float aStartTime;
+    varying vec2 vQuadPosition;
+    varying float vBrightness;
+    varying float vFog;
+    void main() {
+      // drift at 0.03 m per second, plus a tiny sway
+      vec3 center = aOffset + aDirection * 0.03 * uTime;
+      center.x += sin(uTime * 0.4 + aSeed * 40.0) * 0.01;
+      vec4 viewCenter = viewMatrix * vec4(center, 1.0);
+      float size = 0.008 + aSeed * 0.01;
+      viewCenter.xy += position.xy * size;
+      float depth = -viewCenter.z;
+      float lightOn = smoothstep(aStartTime, aStartTime + 1.2, uChoreoTime);
+      float twinkle = 0.6 + 0.4 * sin(uTime * 1.5 + aSeed * 30.0);
+      // fade near the camera
+      vBrightness = lightOn * twinkle * smoothstep(0.4, 1.2, depth);
+      vFog = exp(-pow(0.03 * depth, 2.0));
+      vQuadPosition = position.xy * 2.0;
+      gl_Position = projectionMatrix * viewCenter;
+    }`,
+  fragmentShader: `
+    varying vec2 vQuadPosition;
+    varying float vBrightness;
+    varying float vFog;
+    void main() {
+      // soft round dot
+      float softDot = smoothstep(1.0, 0.0, length(vQuadPosition));
+      gl_FragColor = vec4(vec3(1.0, 0.88, 0.6) * softDot * vBrightness * vFog * 0.8, 1.0);
+    }`
+}));
+motes.frustumCulled = false;
+scene.add(motes);
+
+// ---------- camera path ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-2.4, 0.8, 2.8),
+  new THREE.Vector3(0, 1.1, 2.2),
+  new THREE.Vector3(1.4, 1.6, 1.8)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.9, 0.9, 0),
+  new THREE.Vector3(0, 1.0, 0),
+  new THREE.Vector3(0.9, 1.7, 0)
+]);
+const keyframeChoreoTime = 7;
+
+function smoothEase(x) {
+  const clamped = Math.min(Math.max(x, 0), 1);
+  return clamped * clamped * (3 - 2 * clamped);
+}
+
+// eased progress over the whole move, remapped so the 7 s keyframe sits at the middle of the curve
+function curveParameterAt(choreoTime) {
+  const easedNow = smoothEase(choreoTime / CHOREO_DURATION);
+  const easedAtKeyframe = smoothEase(keyframeChoreoTime / CHOREO_DURATION);
+  if (easedNow <= easedAtKeyframe) return 0.5 * easedNow / easedAtKeyframe;
+  return 0.5 + 0.5 * (easedNow - easedAtKeyframe) / (1 - easedAtKeyframe);
+}
+
+// ---------- depth of field focus targets ----------
+const focusLeftTrophy = new THREE.Vector3(-0.9, 1.1, 0);
+const focusCenterTrophy = new THREE.Vector3(0, 1.1, 0);
+const focusTopRightTrophy = new THREE.Vector3(0.9, 1.7, 0);
+const currentFocusPoint = new THREE.Vector3();
+
+// ---------- post processing ----------
+const composerTarget = new THREE.WebGLRenderTarget(1920, 1080, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+const bokehPass = new BokehPass(scene, camera, { focus: 2.5, aperture: 0.03, maxblur: 0.006 });
+// hide glass, glints and motes while the bokeh pass renders its depth, so depth follows the trophies
+const hiddenForDepth = [glassFront, glintStreaks, motes];
+const originalBokehRender = bokehPass.render.bind(bokehPass);
+bokehPass.render = (...args) => {
+  hiddenForDepth.forEach((object) => { object.visible = false; });
+  originalBokehRender(...args);
+  hiddenForDepth.forEach((object) => { object.visible = true; });
+};
+composer.addPass(bokehPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1920, 1080), 0.35, 0.4, 1.0);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// grade pass: vignette, film grain and fade only
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uFade;
+    varying vec2 vUv;
+    float random(vec2 seed) { return fract(sin(dot(seed, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float vignette = smoothstep(0.95, 0.3, length(vUv - 0.5));
+      color *= mix(0.7, 1.0, vignette);
+      color += (random(vUv * 1000.0 + floor(uTime * 24.0)) - 0.5) * 0.03;
+      gl_FragColor = vec4(color * uFade, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- sizing: largest 16:9 box that fits the window ----------
+function resizeToWindow() {
+  let width = window.innerWidth;
+  let height = width * 9 / 16;
+  if (height > window.innerHeight) {
+    height = window.innerHeight;
+    width = height * 16 / 9;
+  }
+  renderer.setSize(width, height);
+  composer.setSize(width, height);
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------- main loop: everything derives from the master clock ----------
+const tempDirection = new THREE.Vector3();
+const lookTarget = new THREE.Vector3();
+
+function renderFrame() {
+  const videoTime = ((performance.now() - startTimeMs) / 1000) % VIDEO_DURATION;
+  const choreoTime = videoTime * CHOREO_DURATION / VIDEO_DURATION;
+
+  // camera: curves + tiny handheld sway, no roll
+  const curveParameter = curveParameterAt(choreoTime);
+  cameraPositionCurve.getPoint(curveParameter, camera.position);
+  cameraLookCurve.getPoint(curveParameter, lookTarget);
+  camera.position.x += Math.sin(videoTime * 0.7) * 0.004;
+  camera.position.y += Math.sin(videoTime * 0.9 + 1.0) * 0.003;
+  camera.lookAt(lookTarget);
+  camera.updateMatrixWorld();
+
+  // lights come on in a left-to-right wave; the last spotlight swells 30 percent
+  let totalLightFactor = 0;
+  const swell = smoothEase((choreoTime - 11) / 4);
+  for (const info of spotInfos) {
+    const lightFactor = smoothEase((choreoTime - info.startTime) / lightRampSeconds);
+    info.spot.intensity = 80 * lightFactor * (info.isFinalSpot ? 1 + 0.3 * swell : 1);
+    totalLightFactor += lightFactor / spotInfos.length;
+  }
+  glintUniforms.uLight.value = totalLightFactor;
+  glintUniforms.uTime.value = videoTime;
+  moteUniforms.uTime.value = videoTime;
+  moteUniforms.uChoreoTime.value = choreoTime;
+
+  // depth of field: left trophy, then center from 6 s, then top right from 11 s
+  currentFocusPoint.copy(focusLeftTrophy);
+  currentFocusPoint.lerp(focusCenterTrophy, smoothEase((choreoTime - 6) / 1.5));
+  currentFocusPoint.lerp(focusTopRightTrophy, smoothEase((choreoTime - 11) / 1.5));
+  camera.getWorldDirection(tempDirection);
+  bokehPass.uniforms.focus.value = currentFocusPoint.clone().sub(camera.position).dot(tempDirection);
+
+  // a little more glow on the payoff beat
+  bloomPass.strength = 0.35 + 0.15 * swell;
+
+  // fade in at the start and out before the loop
+  gradePass.uniforms.uTime.value = videoTime;
+  gradePass.uniforms.uFade.value = smoothEase(videoTime / 0.8) * (1 - smoothEase((videoTime - (VIDEO_DURATION - 0.6)) / 0.6));
+
+  composer.render();
+  requestAnimationFrame(renderFrame);
+}
+requestAnimationFrame(renderFrame);
+</script>
+</body>
+</html>

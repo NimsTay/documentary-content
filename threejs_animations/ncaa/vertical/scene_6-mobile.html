@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Studio Desk</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Timing ----------
+// The video lasts 10.4 s, the designed timeline is 14 s, so scene time runs faster than real time
+const VIDEO_DURATION = 10.4;
+const SCENE_DURATION = 14;
+const TIME_SCALE = SCENE_DURATION / VIDEO_DURATION;
+
+// ---------- Renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f1c);
+scene.fog = new THREE.FogExp2(0x0a0f1c, 0.02);
+
+// Environment reflections for the polished materials (kept dim)
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.15;
+
+const camera = new THREE.PerspectiveCamera(48, 9 / 16, 0.05, 40);
+
+// ---------- Floor ----------
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(14, 14),
+  new THREE.MeshStandardMaterial({ color: 0x0c0e14, roughness: 0.2, metalness: 0.4, envMapIntensity: 0.6 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// ---------- Desk ----------
+// Base disc: radius 1.2, 0.06 tall
+const baseDisc = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.2, 1.2, 0.06, 64),
+  new THREE.MeshStandardMaterial({ color: 0x1b1f2b, roughness: 0.3, metalness: 0.7 })
+);
+baseDisc.position.y = 0.03;
+baseDisc.receiveShadow = true;
+scene.add(baseDisc);
+
+// Central column made with a lathe: radius 0.3 from the base up to the table underside
+const columnProfile = [new THREE.Vector2(0, 0.06), new THREE.Vector2(0.3, 0.06), new THREE.Vector2(0.3, 0.9), new THREE.Vector2(0, 0.9)];
+const column = new THREE.Mesh(
+  new THREE.LatheGeometry(columnProfile, 48),
+  new THREE.MeshStandardMaterial({ color: 0x1b1f2b, roughness: 0.3, metalness: 0.7 })
+);
+scene.add(column);
+
+// Table top made with a lathe: radius 1.5, from y 0.9 to 1.0, bevelled edge
+const bevel = 0.025;
+const topProfile = [
+  new THREE.Vector2(0, 0.9),
+  new THREE.Vector2(1.5 - bevel, 0.9),
+  new THREE.Vector2(1.5, 0.9 + bevel),
+  new THREE.Vector2(1.5, 1.0 - bevel),
+  new THREE.Vector2(1.5 - bevel, 1.0),
+  new THREE.Vector2(0, 1.0)
+];
+const deskTop = new THREE.Mesh(
+  new THREE.LatheGeometry(topProfile, 96),
+  new THREE.MeshStandardMaterial({ color: 0x10131c, roughness: 0.15, metalness: 0.5 })
+);
+deskTop.castShadow = true;
+deskTop.receiveShadow = true;
+scene.add(deskTop);
+
+// Inner glowing ring, 0.04 m wide, lying on the desk top
+const ringMaterial = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0x3a8cff, emissiveIntensity: 2 });
+const glowRing = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.24, 128), ringMaterial);
+glowRing.rotation.x = -Math.PI / 2;
+glowRing.position.y = 1.002;
+scene.add(glowRing);
+
+// ---------- Helmets ----------
+// Shell: lathe of a half profile, then the back half is stretched to deform it
+const helmetProfile = [
+  new THREE.Vector2(0.13, 0.0),
+  new THREE.Vector2(0.14, 0.06),
+  new THREE.Vector2(0.138, 0.13),
+  new THREE.Vector2(0.12, 0.19),
+  new THREE.Vector2(0.08, 0.23),
+  new THREE.Vector2(0.0, 0.25)
+];
+const helmetShellGeometry = new THREE.LatheGeometry(helmetProfile, 32);
+const shellPositions = helmetShellGeometry.attributes.position;
+for (let i = 0; i < shellPositions.count; i++) {
+  const z = shellPositions.getZ(i);
+  // Only the back half (negative z) is stretched
+  if (z < 0) shellPositions.setZ(i, z * 1.2);
+}
+helmetShellGeometry.computeVertexNormals();
+
+// Face mask: 3 gray tube bars across the front
+const maskBarHeights = [0.07, 0.105, 0.14];
+const maskBarRadii = [0.148, 0.145, 0.139];
+const maskBarGeometries = maskBarHeights.map((barHeight, i) => {
+  const arcPoints = [];
+  for (let a = -0.9; a <= 0.9; a += 0.15) {
+    arcPoints.push(new THREE.Vector3(Math.sin(a) * maskBarRadii[i], barHeight, Math.cos(a) * maskBarRadii[i]));
+  }
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(arcPoints), 20, 0.007, 6);
+});
+
+const helmetShellMaterial = new THREE.MeshStandardMaterial({ color: 0xf4f4f2, roughness: 0.2, metalness: 0.1, side: THREE.DoubleSide });
+const helmetMaskMaterial = new THREE.MeshStandardMaterial({ color: 0x808488, roughness: 0.4, metalness: 0.5 });
+
+// 3 rows of 4, each helmet in its own group so the group can be scaled
+const helmetColumnsX = [-0.6, -0.2, 0.2, 0.6];
+const helmetRowsZ = [-0.5, 0, 0.5];
+// Pop order: [2 first, 2 more, remaining 8] -> group number 0, 1, 2
+const popGroupTimes = [1, 3, 5];
+const helmets = [];
+for (const z of helmetRowsZ) {
+  for (const x of helmetColumnsX) {
+    const helmetGroup = new THREE.Group();
+    const shell = new THREE.Mesh(helmetShellGeometry, helmetShellMaterial);
+    shell.castShadow = true;
+    helmetGroup.add(shell);
+    for (const barGeometry of maskBarGeometries) helmetGroup.add(new THREE.Mesh(barGeometry, helmetMaskMaterial));
+    helmetGroup.position.set(x, 1.0, z);
+    // Lathe front is already +Z, so no rotation needed
+    let popGroup = 2;
+    if (z === 0 && Math.abs(x) === 0.2) popGroup = 0;
+    else if (z === 0 && Math.abs(x) === 0.6) popGroup = 1;
+    helmets.push({ helmetGroup, popTime: popGroupTimes[popGroup] });
+    scene.add(helmetGroup);
+  }
+}
+
+// Scale pop: 0 -> 1.08 in 0.25 s, then settle to 1 in 0.2 s
+function helmetPopScale(age) {
+  if (age <= 0) return 0;
+  if (age < 0.25) {
+    const k = age / 0.25;
+    return 1.08 * (1 - Math.pow(1 - k, 3));
+  }
+  if (age < 0.45) return 1.08 - 0.08 * ((age - 0.25) / 0.2);
+  return 1;
+}
+
+// ---------- Studio wall ----------
+// Canvas texture: dark blue gradient with abstract bracket lines (no letters)
+const wallCanvas = document.createElement('canvas');
+wallCanvas.width = 1024; wallCanvas.height = 512;
+const wallContext = wallCanvas.getContext('2d');
+const wallGradient = wallContext.createLinearGradient(0, 0, 0, 512);
+wallGradient.addColorStop(0, '#0e1424');
+wallGradient.addColorStop(1, '#070a12');
+wallContext.fillStyle = wallGradient;
+wallContext.fillRect(0, 0, 1024, 512);
+wallContext.strokeStyle = '#3f6fb8';
+wallContext.lineWidth = 3;
+for (let i = 0; i < 8; i++) {
+  const bracketX = 60 + i * 120;
+  const bracketY = 40 + (i % 3) * 150;
+  wallContext.beginPath();
+  wallContext.moveTo(bracketX + 30, bracketY);
+  wallContext.lineTo(bracketX, bracketY);
+  wallContext.lineTo(bracketX, bracketY + 80);
+  wallContext.lineTo(bracketX + 30, bracketY + 80);
+  wallContext.stroke();
+}
+const wallTexture = new THREE.CanvasTexture(wallCanvas);
+wallTexture.colorSpace = THREE.SRGBColorSpace;
+
+// Curved wall: part of a cylinder (radius 10, arc length 14 m) seen from inside, back at z = -6
+const wall = new THREE.Mesh(
+  new THREE.CylinderGeometry(10, 10, 6, 48, 1, true, Math.PI - 0.7, 1.4),
+  new THREE.MeshStandardMaterial({ color: 0x0a0d16, map: wallTexture, emissive: 0x2a4a90, emissiveMap: wallTexture, emissiveIntensity: 0.35, roughness: 0.9, side: THREE.BackSide })
+);
+wall.position.set(0, 3, 4);
+scene.add(wall);
+
+// Glowing rounded rectangles (extruded, bevel 0.03) at y 1.5, 3.0, 4.5
+function makeRoundedRectShape(width, height, cornerRadius) {
+  const shape = new THREE.Shape();
+  const hw = width / 2, hh = height / 2, r = cornerRadius;
+  shape.moveTo(-hw + r, -hh);
+  shape.lineTo(hw - r, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  shape.lineTo(hw, hh - r);
+  shape.quadraticCurveTo(hw, hh, hw - r, hh);
+  shape.lineTo(-hw + r, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  shape.lineTo(-hw, -hh + r);
+  shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  return shape;
+}
+const rectGeometry = new THREE.ExtrudeGeometry(makeRoundedRectShape(4, 1.2, 0.15), { depth: 0.03, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 });
+const wallRects = [];
+[1.5, 3.0, 4.5].forEach((rectY) => {
+  const rectMaterial = new THREE.MeshStandardMaterial({ color: 0x0a1020, emissive: 0x2a6cd0, emissiveIntensity: 0 });
+  const rect = new THREE.Mesh(rectGeometry, rectMaterial);
+  rect.position.set(0, rectY, -5.75);
+  scene.add(rect);
+  wallRects.push(rectMaterial);
+});
+
+// ---------- Hanging studio lights on a truss ring ----------
+const trussRingPoints = [];
+for (let i = 0; i < 24; i++) {
+  const a = (i / 24) * Math.PI * 2;
+  trussRingPoints.push(new THREE.Vector3(Math.cos(a) * 2.5, 5, Math.sin(a) * 2.5));
+}
+const trussCurve = new THREE.CatmullRomCurve3(trussRingPoints, true);
+const truss = new THREE.Mesh(
+  new THREE.TubeGeometry(trussCurve, 96, 0.04, 8, true),
+  new THREE.MeshStandardMaterial({ color: 0x222633, roughness: 0.5, metalness: 0.8 })
+);
+scene.add(truss);
+
+const hangingLights = [];
+for (let i = 0; i < 6; i++) {
+  const a = (i / 6) * Math.PI * 2;
+  const fixture = new THREE.Mesh(
+    new THREE.ConeGeometry(0.16, 0.3, 16, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0x1a1d28, roughness: 0.4, metalness: 0.8, side: THREE.DoubleSide, emissive: 0xdbe8ff, emissiveIntensity: 0.4 })
+  );
+  fixture.position.set(Math.cos(a) * 2.5, 4.7, Math.sin(a) * 2.5);
+  // Cone points up by default, flip so the open end faces the desk
+  fixture.rotation.x = Math.PI;
+  scene.add(fixture);
+  hangingLights.push({ fixture, baseX: fixture.position.x, phase: i });
+}
+
+// ---------- Lights ----------
+const spotLights = [];
+[-3, 3].forEach((spotX) => {
+  const spot = new THREE.SpotLight(0xdbe8ff, 80, 0, 0.55, 0.7, 2);
+  spot.position.set(spotX, 5, 3);
+  spot.target.position.set(0, 1, 0);
+  spot.castShadow = true;
+  spot.shadow.mapSize.set(1024, 1024);
+  spot.shadow.radius = 4;
+  spot.shadow.bias = -0.0005;
+  scene.add(spot, spot.target);
+  spotLights.push({ spot, baseX: spotX });
+});
+
+const ringPointLight = new THREE.PointLight(0x3a8cff, 15, 0, 2);
+ringPointLight.position.set(0, 1.0, 0);
+scene.add(ringPointLight);
+
+// ---------- Blue dust motes (instanced billboard quads) ----------
+const MOTE_COUNT = 60;
+const dustGeometry = new THREE.InstancedBufferGeometry();
+dustGeometry.copy(new THREE.PlaneGeometry(1, 1));
+dustGeometry.instanceCount = MOTE_COUNT;
+const moteBase = new Float32Array(MOTE_COUNT * 3);
+const motePhase = new Float32Array(MOTE_COUNT);
+for (let i = 0; i < MOTE_COUNT; i++) {
+  moteBase[i * 3] = (Math.random() - 0.5) * 4;
+  moteBase[i * 3 + 1] = Math.random() * 3;
+  moteBase[i * 3 + 2] = (Math.random() - 0.5) * 3;
+  motePhase[i] = Math.random();
+}
+dustGeometry.setAttribute('moteBase', new THREE.InstancedBufferAttribute(moteBase, 3));
+dustGeometry.setAttribute('motePhase', new THREE.InstancedBufferAttribute(motePhase, 1));
+const dustMaterial = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 } },
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 moteBase;
+    attribute float motePhase;
+    uniform float uTime;
+    varying vec2 vUv;
+    varying float vFade;
+    void main() {
+      vUv = uv;
+      // Rise at 0.05 m/s and wrap inside a 3 m tall box
+      vec3 motePosition = moteBase;
+      motePosition.y = mod(moteBase.y + uTime * 0.05, 3.0) + 0.3;
+      vec4 viewPosition = viewMatrix * vec4(motePosition, 1.0);
+      viewPosition.xy += position.xy * 0.03;
+      vFade = smoothstep(0.3, 1.0, -viewPosition.z) * (0.5 + 0.5 * sin(uTime + motePhase * 6.28));
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `
+    varying vec2 vUv;
+    varying float vFade;
+    void main() {
+      float soft = smoothstep(0.5, 0.0, length(vUv - 0.5));
+      gl_FragColor = vec4(vec3(0.25, 0.55, 1.0) * 1.2, soft * vFade * 0.6);
+    }`
+});
+const dust = new THREE.Mesh(dustGeometry, dustMaterial);
+dust.frustumCulled = false;
+scene.add(dust);
+
+// ---------- Camera path ----------
+// One smooth curve with 4 points at scene times 0, 4, 9, 14 s, eased in and out
+const cameraPath = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 1.6, 2.4),
+  new THREE.Vector3(0, 2.2, 3.4),
+  new THREE.Vector3(0.5, 3.2, 4.2),
+  new THREE.Vector3(0, 5.0, 3.2)
+], false, 'catmullrom', 0.5);
+const cameraLookTarget = new THREE.Vector3(0, 1.0, 0);
+
+// ---------- Post processing ----------
+const renderTarget = new THREE.WebGLRenderTarget(1080, 1920, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));
+// Depth of field, focus follows the center row of helmets
+const bokehPass = new BokehPass(scene, camera, { focus: 3, aperture: 0.0004, maxblur: 0.006 });
+composer.addPass(bokehPass);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1080, 1920), 0.4, 0.4, 1.1));
+composer.addPass(new OutputPass());
+
+// Grade pass: vignette, film grain and a fade in
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime; uniform float uFade; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      float vignette = smoothstep(0.95, 0.35, length(vUv - 0.5));
+      color.rgb *= mix(0.65, 1.0, vignette);
+      color.rgb += (hash(vUv * 1000.0 + uTime) - 0.5) * 0.025;
+      color.rgb *= uFade;
+      gl_FragColor = color;
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- Fit canvas to window at 9:16 ----------
+function resizeToWindow() {
+  const boxHeight = Math.min(window.innerHeight, window.innerWidth * 16 / 9);
+  const boxWidth = boxHeight * 9 / 16;
+  renderer.setSize(boxWidth, boxHeight);
+  composer.setSize(boxWidth, boxHeight);
+  camera.aspect = 9 / 16;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------- Helpers ----------
+const smoothstep = (edge0, edge1, x) => {
+  const k = Math.min(Math.max((x - edge0) / (edge1 - edge0), 0), 1);
+  return k * k * (3 - 2 * k);
+};
+const easeInOutSine = (k) => -(Math.cos(Math.PI * k) - 1) / 2;
+
+// ---------- Master clock ----------
+const startTime = performance.now();
+const cameraPosition = new THREE.Vector3();
+const focusPoint = new THREE.Vector3(0, 1.1, 0);
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  // Real seconds looping at 10.4, then converted to scene seconds on the 14 s timeline
+  const videoTime = ((performance.now() - startTime) / 1000) % VIDEO_DURATION;
+  const sceneTime = videoTime * TIME_SCALE;
+
+  // Camera
+  const pathProgress = easeInOutSine(sceneTime / SCENE_DURATION);
+  cameraPath.getPoint(pathProgress, cameraPosition);
+  camera.position.copy(cameraPosition);
+  camera.lookAt(cameraLookTarget);
+  bokehPass.uniforms.focus.value = camera.position.distanceTo(focusPoint);
+
+  // Helmets pop up in 3 groups
+  let ringBoost = 0;
+  for (const helmet of helmets) {
+    const age = sceneTime - helmet.popTime;
+    const popScale = helmetPopScale(age);
+    helmet.helmetGroup.scale.setScalar(Math.max(popScale, 0.0001));
+    helmet.helmetGroup.visible = popScale > 0;
+  }
+  // Ring glow pulses brighter with each group
+  for (const popTime of popGroupTimes) {
+    const age = sceneTime - popTime;
+    if (age > 0) ringBoost += Math.exp(-age * 2.5);
+  }
+  const ringPulse = 0.5 + 0.5 * Math.sin(Math.PI * 2 * 0.5 * sceneTime); // 0.5 Hz
+  ringMaterial.emissiveIntensity = 1.5 + 0.5 * ringPulse + 1.5 * ringBoost;
+  ringPointLight.intensity = 12 + 4 * ringPulse + 14 * ringBoost;
+
+  // Wall rectangles light up in a wave, bottom to top
+  wallRects.forEach((rectMaterial, i) => {
+    const waveStart = 1.5 + i * 1.0;
+    rectMaterial.emissiveIntensity = 1.4 * smoothstep(waveStart, waveStart + 0.8, sceneTime);
+  });
+
+  // Studio lights sway 0.03 m
+  hangingLights.forEach((light) => {
+    light.fixture.position.x = light.baseX + 0.03 * Math.sin(sceneTime * 1.2 + light.phase);
+  });
+  spotLights.forEach((light) => {
+    light.spot.position.x = light.baseX + 0.03 * Math.sin(sceneTime * 1.2);
+  });
+
+  dustMaterial.uniforms.uTime.value = sceneTime;
+  gradePass.uniforms.uTime.value = sceneTime;
+  gradePass.uniforms.uFade.value = smoothstep(0, 0.4, videoTime);
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

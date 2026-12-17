@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Doom workshop bench</title>
+<style>
+  /* black page with the 9:16 picture in the middle */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  #picture { position: relative; }
+  canvas { display: block; }
+  /* halftone dots over the whole picture, like the printed look of the scene image */
+  #halftone { position: absolute; inset: 0; background-image: radial-gradient(#000 25%, transparent 30%); background-size: 6px 6px; opacity: 0.12; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="picture"><div id="halftone"></div></div>
+<script type="module">
+import * as THREE from 'three';
+
+// Everything is placed using the pixels of the scene image (1440 x 2560), so it lines up with that image
+const DURATION_SECONDS = 9.2;
+const FOCAL_LENGTH_PIXELS = 3000;
+const HORIZON_PIXEL_Y = 700;
+const TABLE_TOP_Y = -2;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+const picture = document.getElementById('picture');
+picture.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x3a2a48);
+
+// A level camera with a shifted lens: the horizon sits high in the picture, so we look down on the bench
+const camera = new THREE.PerspectiveCamera(63.6, 1440 / 3720, 0.1, 40);
+camera.setViewOffset(1440, 3720, 0, 1160, 1440, 2560);
+
+// Warm light from the window on the right, plus a purple fill so shadows are not black
+const windowLight = new THREE.DirectionalLight(0xffe6c8, 2);
+windowLight.position.set(3, 3, 1);
+scene.add(windowLight);
+scene.add(new THREE.AmbientLight(0xcbb8e8, 1.5));
+
+// Three flat shade steps give the illustrated look
+const shadeSteps = new THREE.DataTexture(new Uint8Array([90, 170, 255]), 3, 1, THREE.RedFormat);
+shadeSteps.needsUpdate = true;
+
+// ---------- helpers ----------
+
+// World position of an image pixel at a given distance from the camera
+function pixelToWorld(pixelX, pixelY, distance) {
+  return new THREE.Vector3((pixelX - 720) * distance / FOCAL_LENGTH_PIXELS, -(pixelY - HORIZON_PIXEL_Y) * distance / FOCAL_LENGTH_PIXELS, -distance);
+}
+
+// World position of an image pixel that lies on the bench top
+function pixelOnTable(pixelX, pixelY) {
+  const distance = -TABLE_TOP_Y * FOCAL_LENGTH_PIXELS / (pixelY - HORIZON_PIXEL_Y);
+  return pixelToWorld(pixelX, pixelY, distance);
+}
+
+let flatShapeCount = 0;
+// A flat colored shape facing the camera, its corners are image pixels
+function flatShape(pixelPoints, color, distance, opacity = 1, parent = scene) {
+  const corners = pixelPoints.map(([pixelX, pixelY]) => pixelToWorld(pixelX, pixelY, distance));
+  const geometry = new THREE.ShapeGeometry(new THREE.Shape(corners.map(corner => new THREE.Vector2(corner.x, corner.y))));
+  const material = new THREE.MeshBasicMaterial({ color: color, transparent: opacity < 1, opacity: opacity, depthWrite: opacity === 1, side: THREE.DoubleSide });
+  // each new shape is pulled a little closer to the camera, so overlapping flat shapes never flicker
+  flatShapeCount++;
+  material.polygonOffset = true;
+  material.polygonOffsetUnits = -4 * flatShapeCount;
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.z = -distance;
+  parent.add(mesh);
+  return mesh;
+}
+
+// A flat rectangle and a flat oval, in image pixels
+function flatBox(left, top, right, bottom, color, distance, opacity = 1, parent = scene) {
+  return flatShape([[left, top], [right, top], [right, bottom], [left, bottom]], color, distance, opacity, parent);
+}
+function flatOval(centerX, centerY, radiusX, radiusY, color, distance, opacity = 1, parent = scene) {
+  const points = [];
+  for (let step = 0; step < 40; step++) {
+    const angle = step / 40 * Math.PI * 2;
+    points.push([centerX + Math.cos(angle) * radiusX, centerY + Math.sin(angle) * radiusY]);
+  }
+  return flatShape(points, color, distance, opacity, parent);
+}
+
+// A shaded 3D part with a dark outline, so every shape is easy to tell apart
+function solidPart(parent, geometry, color, x = 0, y = 0, z = 0) {
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshToonMaterial({ color: color, gradientMap: shadeSteps, side: THREE.DoubleSide }));
+  mesh.position.set(x, y, z);
+  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 35), new THREE.LineBasicMaterial({ color: 0x1a1020 })));
+  parent.add(mesh);
+  return mesh;
+}
+
+// A plate drawn as seen from the front, then given thickness toward the camera
+function frontPlate(parent, points, color, z, thickness) {
+  const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
+  return solidPart(parent, geometry, color, 0, 0, z);
+}
+
+// A shape lying on the bench, its outline is image pixels
+function tableShape(pixelPoints, color, height, bottomY = TABLE_TOP_Y) {
+  const corners = pixelPoints.map(([pixelX, pixelY]) => pixelOnTable(pixelX, pixelY));
+  const shape = new THREE.Shape(corners.map(corner => new THREE.Vector2(corner.x, -corner.z)));
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false });
+  geometry.rotateX(-Math.PI / 2);
+  return solidPart(scene, geometry, color, 0, bottomY, 0);
+}
+
+// ---------- wall ----------
+flatBox(-1500, -1500, 3000, 4500, 0x4a2c50, 9.5);
+flatBox(-1200, -1500, 620, 1000, 0x2c2744, 9.45);
+flatBox(-1200, 330, 190, 760, 0x23505a, 9.4);
+flatBox(-1200, 990, 310, 1650, 0xb9487a, 9.35);
+flatShape([[180, 1100], [310, 1010], [310, 1600], [120, 1600]], 0xe2779a, 9.3);
+flatOval(0, 1350, 170, 230, 0xe9c9b8, 9.25);
+flatOval(0, 1400, 110, 180, 0x9a78a8, 9.2);
+flatBox(-1500, 1600, 3000, 4500, 0x33233f, 9.15);
+flatBox(1200, 1900, 1740, 2900, 0x9a3f63, 9.1);
+
+// ---------- arched window ----------
+flatOval(975, 400, 225, 280, 0x86556f, 9);
+flatBox(750, 400, 1200, 1185, 0x86556f, 9);
+flatOval(1010, 400, 160, 235, 0xfff1d6, 8.95);
+flatBox(850, 400, 1150, 1145, 0xfff1d6, 8.95);
+flatOval(1140, 870, 110, 150, 0xf5bd77, 8.9);
+flatOval(930, 1070, 90, 130, 0xf5bd77, 8.9);
+flatOval(1110, 1080, 85, 140, 0x9ed0b4, 8.89);
+// frame bars
+for (const barX of [880, 1015, 1140]) flatBox(barX - 9, barX === 1015 ? 170 : 300, barX + 9, 1145, 0x6a4a66, 8.85);
+for (const barY of [380, 685, 915]) flatBox(850, barY - 9, 1150, barY + 9, 0x6a4a66, 8.85);
+flatShape([[1005, 370], [870, 250], [885, 232], [1022, 355]], 0x6a4a66, 8.84);
+flatShape([[1010, 370], [1122, 240], [1137, 255], [1028, 370]], 0x6a4a66, 8.84);
+// window sill
+flatBox(720, 1180, 1190, 1245, 0x8a5266, 8.8);
+
+// ---------- shelves, pots, painting and pipe ----------
+flatBox(-1200, 760, 440, 820, 0x8e5468, 8.7);
+flatOval(80, 690, 85, 90, 0x1d1a2e, 8.6);
+flatBox(40, 585, 125, 620, 0x1d1a2e, 8.59);
+flatOval(255, 725, 75, 65, 0x7a3440, 8.58);
+flatBox(232, 645, 282, 675, 0x7a3440, 8.57);
+flatBox(1225, 825, 1740, 875, 0x6e3c52, 8.7);
+flatShape([[1290, 875], [1315, 875], [1330, 990], [1305, 990]], 0x3c2238, 8.69);
+flatBox(1275, 748, 1355, 825, 0x241a2e, 8.65);
+flatBox(1370, 700, 1450, 825, 0x1d1a2e, 8.64);
+flatShape([[1215, 1045], [1500, 1070], [1420, 1640], [1140, 1560]], 0xd9a58a, 8.5);
+flatShape([[1245, 1085], [1470, 1105], [1395, 1600], [1175, 1530]], 0xa0405c, 8.45);
+flatOval(1300, 1300, 80, 130, 0x532a55, 8.4);
+flatOval(1370, 1470, 90, 110, 0xd9648c, 8.39);
+flatBox(30, 1310, 140, 1660, 0xa86a78, 8.3);
+flatOval(85, 1310, 58, 22, 0x5a3048, 8.25);
+flatBox(-1200, 1630, 230, 1700, 0x7a4050, 8.2);
+
+// ---------- light beam from the window ----------
+const lightBeam = new THREE.Group();
+scene.add(lightBeam);
+flatShape([[850, 300], [1100, 560], [330, 1750], [-200, 1450]], 0xffe9d2, 7.5, 0.16, lightBeam);
+flatShape([[930, 420], [1070, 640], [520, 1750], [160, 1650]], 0xffe9d2, 7.45, 0.12, lightBeam);
+
+// ---------- 2 hanging lamps, each one swings from the top of its cord ----------
+function makeLamp(centerX, shadeBottomY) {
+  const pivot = pixelToWorld(centerX, -100, 7);
+  const swing = new THREE.Group();
+  swing.position.copy(pivot);
+  const lamp = new THREE.Group();
+  lamp.position.copy(pivot).negate();
+  swing.add(lamp);
+  scene.add(swing);
+  flatBox(centerX - 6, -200, centerX + 6, shadeBottomY - 180, 0x171020, 7.02, 1, lamp);
+  // warm glow under the shade
+  flatShape([[centerX - 150, shadeBottomY], [centerX + 150, shadeBottomY], [centerX + 250, shadeBottomY + 420], [centerX - 250, shadeBottomY + 420]], 0xffb45e, 7.01, 0.12, lamp);
+  flatBox(centerX - 40, shadeBottomY - 200, centerX + 40, shadeBottomY - 130, 0x2a1a2a, 7, 1, lamp);
+  flatShape([[centerX - 70, shadeBottomY - 145], [centerX + 70, shadeBottomY - 145], [centerX + 170, shadeBottomY - 15], [centerX - 170, shadeBottomY - 15]], 0x4a2c34, 6.99, 1, lamp);
+  flatOval(centerX, shadeBottomY - 12, 170, 34, 0xf7a755, 6.98, 1, lamp);
+  flatOval(centerX, shadeBottomY + 8, 45, 50, 0xfff0b8, 6.97, 1, lamp);
+  return swing;
+}
+const leftLamp = makeLamp(352, 385);
+const rightLamp = makeLamp(1280, 495);
+
+// ---------- bench ----------
+// top, then its lighter surface and the painted shadows
+tableShape([[-200, 1690], [700, 1635], [1540, 1825], [1540, 1900], [730, 2340], [-200, 2070]], 0x4a3a55, 0.18, TABLE_TOP_Y - 0.19);
+tableShape([[-200, 1690], [700, 1635], [1520, 1825], [730, 2300], [-200, 2040]], 0xd8c2c4, 0.01, TABLE_TOP_Y - 0.01);
+tableShape([[120, 1780], [700, 1800], [640, 1900], [-100, 1990], [-150, 1850]], 0x3b2d4a, 0.004);
+tableShape([[830, 1860], [1200, 1830], [1020, 2180], [700, 2130]], 0x4d3a5c, 0.004);
+// legs under the 3 front corners
+for (const [cornerX, cornerY] of [[60, 2130], [735, 2320], [1400, 1925]]) {
+  const corner = pixelOnTable(cornerX, cornerY);
+  solidPart(scene, new THREE.BoxGeometry(0.16, 2, 0.16), 0x33233f, corner.x, TABLE_TOP_Y - 1.18, corner.z - 0.1);
+}
+
+// ---------- tools lying flat ----------
+// hammer: wooden handle, then the round steel head on top of it
+tableShape([[180, 1925], [300, 1960], [285, 2000], [175, 1960]], 0x5b4a58, 0.05);
+tableShape([[405, 2015], [800, 2170], [765, 2235], [385, 2065]], 0x59394a, 0.06);
+tableShape([[255, 2010], [465, 1945], [515, 2000], [305, 2085]], 0x6c6a78, 0.14);
+// pliers: two jaws, the pivot and two handles
+tableShape([[590, 1945], [720, 1960], [745, 1985], [590, 1975]], 0x66687a, 0.07);
+tableShape([[640, 1915], [745, 1940], [760, 1965], [640, 1938]], 0x66687a, 0.07);
+tableShape([[720, 1935], [800, 1945], [805, 2000], [725, 1995]], 0x55576a, 0.09);
+tableShape([[790, 1945], [950, 1995], [945, 2025], [790, 1975]], 0x3c3e50, 0.05);
+tableShape([[755, 1985], [935, 2030], [920, 2050], [750, 2010]], 0x3c3e50, 0.05);
+// wrench: bar with an open jaw on each end
+tableShape([[940, 2075], [1255, 1945], [1285, 1975], [970, 2115]], 0x747688, 0.06);
+tableShape([[1230, 1915], [1290, 1890], [1345, 1895], [1300, 1920], [1310, 1945], [1375, 1930], [1360, 1970], [1285, 1990], [1240, 1965]], 0x8a8c9c, 0.07);
+tableShape([[960, 2070], [995, 2100], [990, 2135], [905, 2150], [885, 2120], [940, 2115], [930, 2095], [850, 2110], [870, 2075], [915, 2060]], 0x8a8c9c, 0.07);
+// washers on the left
+tableShape([[-20, 1850], [90, 1830], [175, 1875], [160, 1925], [50, 1945], [-20, 1910]], 0x5a2c38, 0.09);
+
+// ---------- red and gold helmet ----------
+// built in image pixels, with 0,0 at the middle of its base
+const helmet = new THREE.Group();
+const helmetBase = pixelOnTable(455, 1780);
+helmet.position.copy(helmetBase);
+helmet.scale.setScalar(-helmetBase.z / FOCAL_LENGTH_PIXELS);
+helmet.rotation.y = 0.42;
+scene.add(helmet);
+const red = 0xa82338;
+const gold = 0xd8a24a;
+// round top, then the sides and back (open at the front for the face)
+solidPart(helmet, new THREE.SphereGeometry(230, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), red, 0, 340, 0).scale.y = 1.05;
+solidPart(helmet, new THREE.CylinderGeometry(230, 205, 340, 32, 1, true, 0.75, Math.PI * 2 - 1.5), red, 0, 170, 0);
+// dark inside, seen through the face opening
+solidPart(helmet, new THREE.CylinderGeometry(175, 165, 330, 24), 0x140c18, 0, 175, 0);
+// gold band around the forehead
+const browBand = solidPart(helmet, new THREE.TorusGeometry(232, 26, 8, 48), gold, 0, 355, 0);
+browBand.rotation.x = Math.PI / 2;
+// 2 gold strips running from front to back over the top
+for (const stripX of [-75, 75]) {
+  const strip = solidPart(helmet, new THREE.TorusGeometry(222, 17, 8, 48, Math.PI), gold, stripX, 345, 0);
+  strip.rotation.y = Math.PI / 2;
+  strip.scale.y = 1.07;
+}
+// brow and nose guard
+frontPlate(helmet, [[-185, 385], [185, 385], [175, 295], [55, 300], [25, 160], [-25, 160], [-55, 300], [-175, 295]], gold, 212, 40);
+// cheek guards: a gold shape with a red one on top, mirrored for both sides
+for (const side of [-1, 1]) {
+  frontPlate(helmet, [[side * 195, 310], [side * 105, 290], [side * 120, 190], [side * 40, 20], [side * 110, -5], [side * 195, 130]], gold, 175, 40);
+  frontPlate(helmet, [[side * 178, 280], [side * 128, 268], [side * 140, 185], [side * 75, 45], [side * 108, 30], [side * 178, 135]], red, 215, 12);
+  // round ear piece
+  solidPart(helmet, new THREE.CylinderGeometry(72, 72, 40, 24), gold, side * 232, 255, 0).rotation.z = Math.PI / 2;
+  solidPart(helmet, new THREE.CylinderGeometry(42, 42, 52, 24), 0x8f6630, side * 232, 255, 0).rotation.z = Math.PI / 2;
+}
+// rivets on the forehead band
+for (const rivetAngle of [-1.3, -0.8, -0.35, 0.35, 0.8, 1.3]) {
+  solidPart(helmet, new THREE.SphereGeometry(11, 8, 8), 0xf5d27a, Math.sin(rivetAngle) * 260, 355, Math.cos(rivetAngle) * 260);
+}
+
+// ---------- steel mask ----------
+const mask = new THREE.Group();
+const maskBase = pixelOnTable(1045, 1800);
+mask.position.copy(maskBase);
+mask.scale.setScalar(-maskBase.z / FOCAL_LENGTH_PIXELS);
+mask.rotation.y = -0.38;
+scene.add(mask);
+const steel = 0x777b90;
+const darkSteel = 0x4d5066;
+const lightSteel = 0xa9abbd;
+const eyeBlack = 0x0e0a14;
+// back of the head
+solidPart(mask, new THREE.SphereGeometry(195, 24, 16), darkSteel, 10, 295, -70).scale.set(1, 1.18, 0.85);
+// flat face plate with an angular outline
+frontPlate(mask, [[-170, 370], [-100, 470], [100, 470], [170, 370], [155, 200], [85, 15], [-85, 15], [-155, 200]], steel, 60, 80);
+// raised strip from the forehead over the top of the head
+const maskCrest = solidPart(mask, new THREE.TorusGeometry(225, 24, 6, 40, Math.PI * 0.75), lightSteel, 0, 295, -60);
+maskCrest.rotation.y = -Math.PI / 2;
+// brow ridges, eye slits, nose and mouth
+for (const side of [-1, 1]) {
+  frontPlate(mask, [[side * 15, 320], [side * 160, 368], [side * 162, 335], [side * 20, 295]], lightSteel, 140, 30);
+  frontPlate(mask, [[side * 35, 292], [side * 140, 322], [side * 125, 268], [side * 55, 258]], eyeBlack, 141, 6);
+  frontPlate(mask, [[side * 45, 240], [side * 150, 250], [side * 85, 40], [side * 40, 120]], darkSteel, 141, 10);
+  solidPart(mask, new THREE.CylinderGeometry(55, 55, 34, 24), darkSteel, side * 185, 260, -40).rotation.z = Math.PI / 2;
+}
+frontPlate(mask, [[-20, 310], [20, 310], [42, 160], [-42, 160]], lightSteel, 140, 55);
+frontPlate(mask, [[-68, 108], [68, 108], [48, 88], [-48, 88]], eyeBlack, 141, 6);
+
+// ---------- blue ring light between them ----------
+const ringCenter = pixelToWorld(772, 1680, 5.7);
+solidPart(scene, new THREE.CylinderGeometry(0.14, 0.16, 0.06, 32), 0x7f9cc8, ringCenter.x, TABLE_TOP_Y + 0.03, ringCenter.z);
+const ring = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.017, 16, 48), new THREE.MeshBasicMaterial({ color: 0xbfeaff }));
+ring.position.copy(ringCenter);
+scene.add(ring);
+
+// soft round dot, used for the ring glow and the dust
+const dotCanvas = document.createElement('canvas');
+dotCanvas.width = 64;
+dotCanvas.height = 64;
+const dotContext = dotCanvas.getContext('2d');
+const dotGradient = dotContext.createRadialGradient(32, 32, 0, 32, 32, 32);
+dotGradient.addColorStop(0, 'rgba(255,255,255,1)');
+dotGradient.addColorStop(1, 'rgba(255,255,255,0)');
+dotContext.fillStyle = dotGradient;
+dotContext.fillRect(0, 0, 64, 64);
+const dotTexture = new THREE.CanvasTexture(dotCanvas);
+
+const ringGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture, color: 0x3fa8ff, blending: THREE.AdditiveBlending, depthWrite: false }));
+ringGlow.position.copy(ringCenter);
+scene.add(ringGlow);
+const ringLight = new THREE.PointLight(0x4db8ff, 1, 2);
+ringLight.position.set(ringCenter.x, ringCenter.y, ringCenter.z + 0.2);
+scene.add(ringLight);
+
+// ---------- dust in the light beam ----------
+const dustPositions = [];
+for (let speck = 0; speck < 200; speck++) {
+  const alongBeam = Math.random();
+  const point = pixelToWorld(1000 - alongBeam * 850 + (Math.random() - 0.5) * 280, 420 + alongBeam * 1250 + (Math.random() - 0.5) * 180, 6.8);
+  dustPositions.push(point.x, point.y, point.z);
+}
+const dustGeometry = new THREE.BufferGeometry();
+dustGeometry.setAttribute('position', new THREE.Float32BufferAttribute(dustPositions, 3));
+const dust = new THREE.Points(dustGeometry, new THREE.PointsMaterial({ map: dotTexture, color: 0xfff0d8, size: 0.035, transparent: true, depthWrite: false }));
+scene.add(dust);
+
+// ---------- keep the picture 9:16 and as big as the window allows ----------
+function resizeToFit() {
+  const width = Math.floor(Math.min(window.innerWidth, window.innerHeight * 9 / 16));
+  renderer.setSize(width, Math.floor(width * 16 / 9));
+}
+window.addEventListener('resize', resizeToFit);
+resizeToFit();
+
+// ---------- animation ----------
+const startTime = performance.now();
+// Camera path: crane down 0.75 m, push in 66 percent and arc 20 degrees around the middle of the two hero objects
+const heroCenter = new THREE.Vector3(0.05, -1.36, -5.5);
+function orbitPoint(arcDegrees, distanceToHero, height) {
+  const arcRadians = arcDegrees * Math.PI / 180;
+  return new THREE.Vector3(heroCenter.x + distanceToHero * Math.sin(arcRadians), height, heroCenter.z + distanceToHero * Math.cos(arcRadians));
+}
+// look points sit above the hero by 0.2 x distance, so the hero lands low in the frame with the shifted lens
+function lookPoint(distanceToHero) {
+  return new THREE.Vector3(heroCenter.x, heroCenter.y + 0.2 * distanceToHero, heroCenter.z);
+}
+const cameraPath = new THREE.CatmullRomCurve3([orbitPoint(0, 5.5, 0), orbitPoint(10, 3.4, -0.4), orbitPoint(20, 1.87, -0.75)]);
+const lookPath = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, -5.5), lookPoint(3.4), lookPoint(1.87)]);
+function animate() {
+  requestAnimationFrame(animate);
+  const seconds = Math.min((performance.now() - startTime) / 1000, DURATION_SECONDS);
+  // one smooth ease-in and ease-out progress drives the whole camera move
+  const progress = THREE.MathUtils.smootherstep(seconds / DURATION_SECONDS, 0, 1);
+  camera.position.copy(cameraPath.getPoint(progress));
+  camera.lookAt(lookPath.getPoint(progress));
+
+  // the blue ring pulses
+  const pulse = 1.1 + 0.3 * Math.sin(seconds * Math.PI);
+  ringGlow.scale.setScalar(0.55 * pulse);
+  ringLight.intensity = pulse;
+
+  // the light beam slides toward the mask, lamps sway and dust floats
+  lightBeam.position.x = 0.4 * progress;
+  leftLamp.rotation.z = 0.017 * Math.sin(seconds * 0.9);
+  rightLamp.rotation.z = 0.017 * Math.sin(seconds * 0.9 + 1.7);
+  dust.position.y = -0.05 * seconds;
+
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trophy table</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------------------------------------------------------------
+// PLAN
+// One continuous shot, 12.8 s: slow lateral slide from the left gold
+// trophy, past the middle, to the silver trophy.
+// Hero effect: spotlights switching on in a wave (0 to 4 s).
+// Payoff: a glint sliding across the gold trophies at 10 s.
+// ---------------------------------------------------------------
+
+const TOTAL_DURATION_SECONDS = 12.8;
+const KEYFRAME_MIDDLE_SECONDS = 6.0;
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// ---------- scene, fog, ambient ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0c0e14);
+scene.fog = new THREE.FogExp2(0x0c0e14, 0.02);
+scene.add(new THREE.AmbientLight(0x0e1016, 0.2));
+
+// room environment gives the metal something to reflect (kept faint)
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// ---------- camera: 50 mm lens = 27 degree vertical field of view ----------
+const camera = new THREE.PerspectiveCamera(27, 16 / 9, 0.1, 40);
+
+// ---------- textures made with canvas ----------
+
+// roughness map for gold: base roughness 0.22 plus fine light scratches
+function makeScratchedRoughnessTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'rgb(56,56,56)'; // 56/255 = 0.22
+  ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 500; i++) {
+    const startX = Math.random() * 512;
+    const startY = Math.random() * 512;
+    const length = 10 + Math.random() * 50;
+    const angle = Math.random() * Math.PI;
+    ctx.strokeStyle = 'rgba(150,150,150,' + (0.2 + Math.random() * 0.4) + ')';
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(startX + Math.cos(angle) * length, startY + Math.sin(angle) * length);
+    ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+// soft abstract picture for the glowing screen (no text)
+function makeScreenGlowTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 280;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(256, 140, 10, 256, 140, 300);
+  gradient.addColorStop(0, '#ffffff');
+  gradient.addColorStop(1, '#6f6f6f');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 512, 280);
+  for (let i = 0; i < 12; i++) {
+    ctx.fillStyle = 'rgba(0,0,0,' + (0.05 + Math.random() * 0.15) + ')';
+    ctx.fillRect(Math.random() * 512, Math.random() * 280, 40 + Math.random() * 120, 6 + Math.random() * 30);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  // extrude uvs are in meters, so map -1.1..1.1 and -0.6..0.6 onto 0..1
+  texture.repeat.set(1 / 2.2, 1 / 1.2);
+  texture.offset.set(0.5, 0.5);
+  return texture;
+}
+
+// ---------- materials ----------
+const goldMaterial = new THREE.MeshStandardMaterial({
+  color: 0xd4a73a, metalness: 1.0, roughness: 1.0,
+  roughnessMap: makeScratchedRoughnessTexture(), envMapIntensity: 0.35
+});
+const silverMaterial = new THREE.MeshStandardMaterial({
+  color: 0xcfd3d8, metalness: 1.0, roughness: 0.2, envMapIntensity: 0.35
+});
+const tableMaterial = new THREE.MeshStandardMaterial({
+  color: 0x101014, roughness: 0.15, metalness: 0.4, envMapIntensity: 0.6
+});
+const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x14161c, roughness: 0.9 });
+const floorMaterial = new THREE.MeshStandardMaterial({ color: 0x08090c, roughness: 0.6 });
+const screenGlowMaterial = new THREE.MeshStandardMaterial({
+  color: 0x05070a, emissive: 0x4a8ad0, emissiveIntensity: 1.2,
+  emissiveMap: makeScreenGlowTexture()
+});
+const screenFrameMaterial = new THREE.MeshStandardMaterial({ color: 0x050608, roughness: 0.4 });
+
+// ---------- trophy ----------
+function buildTrophy(material) {
+  const trophy = new THREE.Group();
+
+  // pedestal: lathe with 3 stepped rings, 0.16 m wide at the base
+  const pedestalProfile = [
+    [0.0, 0.0], [0.08, 0.0], [0.08, 0.03],
+    [0.068, 0.03], [0.068, 0.06],
+    [0.056, 0.06], [0.056, 0.09], [0.0, 0.09]
+  ].map(([radius, height]) => new THREE.Vector2(radius, height));
+  trophy.add(new THREE.Mesh(new THREE.LatheGeometry(pedestalProfile, 48), material));
+
+  // stem: thin lathe with a flare at both ends
+  const stemProfile = [
+    [0.0, 0.09], [0.03, 0.09], [0.018, 0.12],
+    [0.018, 0.17], [0.03, 0.2], [0.0, 0.2]
+  ].map(([radius, height]) => new THREE.Vector2(radius, height));
+  trophy.add(new THREE.Mesh(new THREE.LatheGeometry(stemProfile, 32), material));
+
+  // football: lathe 0.26 m long with pointed ends, then squashed a little (deformed)
+  const footballLength = 0.26;
+  const footballMaxRadius = 0.085;
+  const footballRadiusAt = (heightOnAxis) => {
+    const along = heightOnAxis / footballLength + 0.5;
+    return footballMaxRadius * Math.pow(Math.sin(Math.PI * along), 0.75);
+  };
+  const footballProfile = [];
+  for (let i = 0; i <= 24; i++) {
+    const along = i / 24;
+    const heightOnAxis = (along - 0.5) * footballLength;
+    footballProfile.push(new THREE.Vector2(footballRadiusAt(heightOnAxis), heightOnAxis));
+  }
+  const footballGeometry = new THREE.LatheGeometry(footballProfile, 40);
+  footballGeometry.scale(0.9, 1, 1);
+  const football = new THREE.Group();
+  football.add(new THREE.Mesh(footballGeometry, material));
+
+  // 4 lace tubes lying across the top of the football
+  const laceHeights = [-0.07, -0.023, 0.023, 0.07];
+  for (const laceHeight of laceHeights) {
+    const surfaceRadius = footballRadiusAt(laceHeight);
+    const laceZAt = (x) => Math.sqrt(Math.max(surfaceRadius * surfaceRadius - (x / 0.9) ** 2, 0)) + 0.002;
+    const laceCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.025, laceHeight, laceZAt(-0.025)),
+      new THREE.Vector3(0, laceHeight, laceZAt(0)),
+      new THREE.Vector3(0.025, laceHeight, laceZAt(0.025))
+    ]);
+    football.add(new THREE.Mesh(new THREE.TubeGeometry(laceCurve, 8, 0.0035, 6), material));
+  }
+
+  // tilt 20 degrees and sit on top of the stem
+  football.rotation.z = THREE.MathUtils.degToRad(20);
+  football.position.y = 0.32;
+  trophy.add(football);
+
+  trophy.traverse((part) => { part.castShadow = true; });
+  return trophy;
+}
+
+// ---------- table ----------
+const TABLE_TOP_HEIGHT = 0.76;
+
+const tableShape = new THREE.Shape();
+tableShape.moveTo(-1.48, -0.48);
+tableShape.lineTo(1.48, -0.48);
+tableShape.lineTo(1.48, 0.48);
+tableShape.lineTo(-1.48, 0.48);
+tableShape.closePath();
+const tableTopGeometry = new THREE.ExtrudeGeometry(tableShape, {
+  depth: 0.04, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.01, bevelSegments: 3
+});
+tableTopGeometry.rotateX(-Math.PI / 2);
+const tableTop = new THREE.Mesh(tableTopGeometry, tableMaterial);
+tableTop.position.y = TABLE_TOP_HEIGHT - 0.05; // top face ends exactly at 0.76 m
+tableTop.receiveShadow = true;
+tableTop.castShadow = true;
+scene.add(tableTop);
+
+// 2 panel legs
+for (const legX of [-1.4, 1.4]) {
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.7, 0.9), tableMaterial);
+  leg.position.set(legX, 0.35, 0);
+  leg.castShadow = true;
+  leg.receiveShadow = true;
+  scene.add(leg);
+}
+
+// ---------- floor, wall, screen ----------
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), floorMaterial);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(30, 12), wallMaterial);
+wall.position.set(0, 6, -3);
+wall.receiveShadow = true;
+scene.add(wall);
+
+const screenShape = new THREE.Shape();
+screenShape.moveTo(-1.1, -0.6);
+screenShape.lineTo(1.1, -0.6);
+screenShape.lineTo(1.1, 0.6);
+screenShape.lineTo(-1.1, 0.6);
+screenShape.closePath();
+const screenGeometry = new THREE.ExtrudeGeometry(screenShape, {
+  depth: 0.01, bevelEnabled: true, bevelSize: 0.01, bevelThickness: 0.01, bevelSegments: 2
+});
+const screen = new THREE.Mesh(screenGeometry, [screenGlowMaterial, screenFrameMaterial]);
+screen.position.set(0, 1.5, -2.9);
+scene.add(screen);
+
+// ---------- trophies and spotlights ----------
+const trophyPlacements = [
+  { x: -0.75, z: 0.2, material: goldMaterial, lightOnStartSeconds: 0.0 },
+  { x: -0.25, z: 0.2, material: goldMaterial, lightOnStartSeconds: 0.8 },
+  { x: 0.25, z: 0.2, material: goldMaterial, lightOnStartSeconds: 1.6 },
+  { x: 0.75, z: 0.2, material: goldMaterial, lightOnStartSeconds: 2.4 },
+  { x: 0.9, z: -0.4, material: silverMaterial, lightOnStartSeconds: 3.0 } // silver
+];
+const LIGHT_RAMP_SECONDS = 1.0; // last light is fully on at 4 s
+const SPOT_FULL_INTENSITY = 80;
+
+const spotLights = [];
+for (const placement of trophyPlacements) {
+  const trophy = buildTrophy(placement.material);
+  trophy.position.set(placement.x, TABLE_TOP_HEIGHT, placement.z);
+  scene.add(trophy);
+
+  const spot = new THREE.SpotLight(0xfff0d0, 0, 0, 0.3, 0.8);
+  spot.position.set(placement.x, 2.4, placement.z + 0.1);
+  spot.target.position.set(placement.x, TABLE_TOP_HEIGHT + 0.2, placement.z);
+  spot.castShadow = true;
+  spot.shadow.mapSize.set(1024, 1024);
+  spot.shadow.radius = 4;
+  spot.shadow.bias = -0.0005;
+  scene.add(spot, spot.target);
+  spotLights.push({ light: spot, startSeconds: placement.lightOnStartSeconds });
+}
+
+// blue rim light near the screen
+const blueRimLight = new THREE.PointLight(0x4a8ad0, 8);
+blueRimLight.position.set(1, 1.5, -2.5);
+scene.add(blueRimLight);
+
+// glint: a small warm light that slides 0.8 m across the gold trophies at 10 s
+const glintLight = new THREE.PointLight(0xfff4e0, 0, 1.5);
+scene.add(glintLight);
+
+// ---------- dust: instanced billboard quads ----------
+const DUST_COUNT = 400;
+const DUST_DRIFT_METERS_PER_SECOND = 0.03;
+
+const dustGeometry = new THREE.InstancedBufferGeometry();
+dustGeometry.copy(new THREE.PlaneGeometry(1, 1));
+const dustOffsets = new Float32Array(DUST_COUNT * 3);
+const dustSizes = new Float32Array(DUST_COUNT);
+const dustPhases = new Float32Array(DUST_COUNT);
+for (let i = 0; i < DUST_COUNT; i++) {
+  dustOffsets[i * 3] = (Math.random() - 0.5) * 4;      // x
+  dustOffsets[i * 3 + 1] = 0.7 + Math.random() * 1.6;  // y
+  dustOffsets[i * 3 + 2] = -1.5 + Math.random() * 3.5; // z
+  dustSizes[i] = 0.006 + Math.random() * 0.01;
+  dustPhases[i] = Math.random() * 6.28;
+}
+dustGeometry.setAttribute('aOffset', new THREE.InstancedBufferAttribute(dustOffsets, 3));
+dustGeometry.setAttribute('aSize', new THREE.InstancedBufferAttribute(dustSizes, 1));
+dustGeometry.setAttribute('aPhase', new THREE.InstancedBufferAttribute(dustPhases, 1));
+dustGeometry.instanceCount = DUST_COUNT;
+
+const dustUniforms = {
+  uTime: { value: 0 },
+  uLightLevel: { value: 0 },
+  uFogDensity: { value: 0.02 },
+  uDriftSpeed: { value: DUST_DRIFT_METERS_PER_SECOND },
+  // xz positions of the five light columns
+  uColumns: { value: trophyPlacements.map((p) => new THREE.Vector2(p.x, p.z)) }
+};
+const dustMaterial = new THREE.ShaderMaterial({
+  uniforms: dustUniforms,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    uniform float uTime;
+    uniform float uLightLevel;
+    uniform float uFogDensity;
+    uniform float uDriftSpeed;
+    uniform vec2 uColumns[5];
+    attribute vec3 aOffset;
+    attribute float aSize;
+    attribute float aPhase;
+    varying vec2 vUv;
+    varying float vAlpha;
+    void main() {
+      // slow drift plus a tiny sway
+      vec3 worldPosition = aOffset + normalize(vec3(0.5, 0.4, 0.2)) * uDriftSpeed * uTime;
+      worldPosition.x += sin(uTime * 0.5 + aPhase) * 0.02;
+      worldPosition.y += cos(uTime * 0.4 + aPhase) * 0.015;
+
+      // dust is brightest inside the light columns above the trophies
+      float columnBrightness = 0.0;
+      for (int i = 0; i < 5; i++) {
+        float distanceToColumn = distance(worldPosition.xz, uColumns[i]);
+        columnBrightness = max(columnBrightness, exp(-distanceToColumn * distanceToColumn * 6.0));
+      }
+
+      // billboard: offset the quad corners in view space
+      vec4 viewPosition = viewMatrix * vec4(worldPosition, 1.0);
+      float distanceToCamera = -viewPosition.z;
+      viewPosition.xy += position.xy * aSize;
+      gl_Position = projectionMatrix * viewPosition;
+
+      float fadeNearCamera = smoothstep(0.4, 1.4, distanceToCamera);
+      float fogAmount = 1.0 - exp(-uFogDensity * uFogDensity * distanceToCamera * distanceToCamera);
+      vAlpha = (0.05 + 0.5 * columnBrightness) * uLightLevel * fadeNearCamera * (1.0 - fogAmount);
+      vUv = uv;
+    }
+  `,
+  fragmentShader: `
+    varying vec2 vUv;
+    varying float vAlpha;
+    void main() {
+      float softCircle = smoothstep(0.5, 0.0, distance(vUv, vec2(0.5)));
+      gl_FragColor = vec4(vec3(1.0, 0.9, 0.7), softCircle * vAlpha);
+    }
+  `
+});
+const dust = new THREE.Mesh(dustGeometry, dustMaterial);
+dust.frustumCulled = false;
+scene.add(dust);
+
+// ---------- camera path ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-2.2, 0.9, 2.2),
+  new THREE.Vector3(0, 0.95, 2.0),
+  new THREE.Vector3(1.4, 1.0, 1.8)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.75, 0.9, 0.2),
+  new THREE.Vector3(0.25, 0.9, 0.2),
+  new THREE.Vector3(0.9, 0.85, -0.4)
+]);
+
+const smoothstep = THREE.MathUtils.smoothstep;
+
+function updateCamera(timeSeconds) {
+  // the middle keyframe sits at the curve midpoint (u = 0.5) at 6 s
+  let pathProgress;
+  if (timeSeconds < KEYFRAME_MIDDLE_SECONDS) {
+    pathProgress = 0.5 * (timeSeconds / KEYFRAME_MIDDLE_SECONDS);
+  } else {
+    pathProgress = 0.5 + 0.5 * (timeSeconds - KEYFRAME_MIDDLE_SECONDS) / (TOTAL_DURATION_SECONDS - KEYFRAME_MIDDLE_SECONDS);
+  }
+  // smooth ease-in and ease-out (smoothstep keeps 0.5 at 0.5)
+  const easedProgress = pathProgress * pathProgress * (3 - 2 * pathProgress);
+
+  camera.position.copy(cameraPositionCurve.getPoint(easedProgress));
+  // very small handheld sway
+  camera.position.x += Math.sin(timeSeconds * 0.9) * 0.004;
+  camera.position.y += Math.sin(timeSeconds * 1.3 + 1.0) * 0.003;
+  camera.lookAt(cameraLookCurve.getPoint(easedProgress));
+}
+
+// ---------- post processing ----------
+const renderTarget = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+// depth of field (gentle, no strong blur)
+const depthOfFieldPass = new BokehPass(scene, camera, { focus: 3, aperture: 0.004, maxblur: 0.008 });
+// the dust shader cannot be drawn with the depth material, so hide it for that pass
+const originalDepthOfFieldRender = depthOfFieldPass.render.bind(depthOfFieldPass);
+depthOfFieldPass.render = (...passArguments) => {
+  dust.visible = false;
+  originalDepthOfFieldRender(...passArguments);
+  dust.visible = true;
+};
+composer.addPass(depthOfFieldPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.35, 0.4, 0.7);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// grade: vignette, film grain and fade in/out
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uGrainSeed: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uGrainSeed;
+    uniform float uFade;
+    varying vec2 vUv;
+    float random(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      float vignette = 1.0 - smoothstep(0.35, 0.9, distance(vUv, vec2(0.5))) * 0.45;
+      float grain = (random(vUv + uGrainSeed) - 0.5) * 0.035;
+      gl_FragColor = vec4((color.rgb * vignette + grain) * uFade, 1.0);
+    }
+  `
+});
+composer.addPass(gradePass);
+
+// ---------- keep a 16:9 picture centered with black bars ----------
+function resizeToSixteenByNine() {
+  let width = window.innerWidth;
+  let height = window.innerHeight;
+  if (width / height > 16 / 9) width = height * 16 / 9;
+  else height = width * 9 / 16;
+  renderer.setSize(width, height);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(width, height);
+}
+window.addEventListener('resize', resizeToSixteenByNine);
+resizeToSixteenByNine();
+
+// ---------- per-frame update, everything derives from the master time ----------
+const focusTargetGold = new THREE.Vector3(-0.75, 0.98, 0.2);
+const focusTargetSilver = new THREE.Vector3(0.9, 0.98, -0.4);
+const focusTargetNow = new THREE.Vector3();
+
+function updateScene(timeSeconds) {
+  updateCamera(timeSeconds);
+
+  // spotlights turn on in a wave from left to right
+  let averageLightLevel = 0;
+  for (const spot of spotLights) {
+    const level = smoothstep((timeSeconds - spot.startSeconds) / LIGHT_RAMP_SECONDS, 0, 1);
+    spot.light.intensity = SPOT_FULL_INTENSITY * level;
+    averageLightLevel += level / spotLights.length;
+  }
+  dustUniforms.uTime.value = timeSeconds;
+  dustUniforms.uLightLevel.value = averageLightLevel;
+
+  // screen glow pulses 20 percent
+  screenGlowMaterial.emissiveIntensity = 1.2 * (1 + 0.2 * Math.sin(timeSeconds * 2.5));
+
+  // glint slides 0.8 m across the gold, centered on 10 s
+  const glintStrength = Math.exp(-(((timeSeconds - 10) / 0.45) ** 2));
+  const glintSlide = THREE.MathUtils.clamp((timeSeconds - 9.2) / 1.6, 0, 1);
+  glintLight.position.set(0.1 + 0.8 * glintSlide, 0.95, 0.75);
+  glintLight.intensity = 6 * glintStrength;
+  bloomPass.strength = 0.35 + 0.15 * glintStrength;
+
+  // depth of field: first gold trophy, then the silver trophy from 9 s
+  const focusShift = smoothstep(timeSeconds, 8.7, 9.5);
+  focusTargetNow.lerpVectors(focusTargetGold, focusTargetSilver, focusShift);
+  depthOfFieldPass.uniforms['focus'].value = camera.position.distanceTo(focusTargetNow);
+
+  // fade in at the start and out at the end so the loop is clean
+  const fadeIn = smoothstep(timeSeconds, 0, 0.6);
+  const fadeOut = 1 - smoothstep(timeSeconds, TOTAL_DURATION_SECONDS - 0.6, TOTAL_DURATION_SECONDS);
+  gradePass.uniforms.uFade.value = fadeIn * fadeOut;
+  // grain changes 24 times per second
+  gradePass.uniforms.uGrainSeed.value = Math.floor(timeSeconds * 24) * 0.137;
+}
+
+// ---------- master clock loop ----------
+const startTimeMilliseconds = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const timeSeconds = ((performance.now() - startTimeMilliseconds) / 1000) % TOTAL_DURATION_SECONDS;
+  updateScene(timeSeconds);
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

@@ -7,7 +7,7 @@
 # Turns videos/<doc_name>/animated_narrated_clips/scene_1.mp4, scene_2.mp4, ... into one video with a
 # screen-printed, cut-paper collage look: a title sequence that tells a tiny story, section cards,
 # transitions, sound design, music and captions. The look itself is built in src/video_effects_generator.py
-# Outputs videos/<doc_name>/final_video.mp4 and final_video.srt
+# Outputs videos/<doc_name>/final_video.mp4 and final_video.en_US.srt
 #
 # Optional titles file inputs/<doc_name>/titles.json:
 #   {
@@ -888,7 +888,7 @@ for part in timeline:
             end = format_srt_time(part["start_seconds"] + caption[-1]["end"])
             text = " ".join(word["text"] for word in caption)
             srt_blocks.append(f"{len(srt_blocks) + 1}\n{start} --> {end}\n{text}\n")
-open(os.path.join(videos_folder, "final_video" + file_suffix + ".srt"), "w").write("\n".join(srt_blocks))
+open(os.path.join(videos_folder, "final_video" + file_suffix + ".en_US.srt"), "w").write("\n".join(srt_blocks))
 
 
 # draw the caption for this moment: paper-coloured words on a hand-cut dark ink bar, with a shadow-ink

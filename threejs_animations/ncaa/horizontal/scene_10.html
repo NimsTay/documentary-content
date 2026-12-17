@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>scene_10_unfinished</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Plan ----------
+// One continuous 15.2 s shot: high look-down, drift down and around, push in on the helmets.
+// Hero effect: depth of field moving from laptops to helmets at 6 s.
+// Payoff: at 13 s the screen glow pulses while the spotlight dips.
+
+const TOTAL_DURATION_SECONDS = 15.2;
+const ASPECT_RATIO = 16 / 9;
+
+// ---------- Small helpers ----------
+// Smooth 0..1 ramp between two values
+function smoothstep(edgeStart, edgeEnd, value) {
+  const x = Math.min(1, Math.max(0, (value - edgeStart) / (edgeEnd - edgeStart)));
+  return x * x * (3 - 2 * x);
+}
+// Gaussian bump that peaks at 1 at the center time
+function bump(time, centerTime, width) {
+  return Math.exp(-(((time - centerTime) / width) ** 2));
+}
+// Adds a mesh to a parent with shadows turned on
+function addMesh(geometry, material, parent) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+// ---------- Renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.4;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070c);
+scene.fog = new THREE.FogExp2(0x101218, 0.02);
+
+// Soft reflections for metal and gloss, kept dim for a night room
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+const ENV_INTENSITY = 0.12;
+
+// 50 mm lens on a full frame sensor = about 27 degrees vertical
+const camera = new THREE.PerspectiveCamera(27, ASPECT_RATIO, 0.1, 60);
+
+// ---------- Procedural textures ----------
+// Walnut grain: greyscale stripes that multiply the base walnut color
+function makeWoodTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < 512; y++) {
+    const grey = 175 + 55 * Math.sin(y * 0.09) * Math.sin(y * 0.021 + 1) + (Math.random() - 0.5) * 30;
+    ctx.fillStyle = `rgb(${grey},${grey},${grey})`;
+    ctx.fillRect(0, y, 512, 1);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+// Abstract blue screen content (bars and soft blocks, no text)
+function makeScreenTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024; canvas.height = 600;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createLinearGradient(0, 0, 0, 600);
+  gradient.addColorStop(0, '#5a9be0');
+  gradient.addColorStop(1, '#2a5a98');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 1024, 600);
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  for (let i = 0; i < 9; i++) {
+    const barHeight = 120 + ((i * 97) % 260);
+    ctx.fillRect(80 + i * 100, 540 - barHeight, 60, barHeight);
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.fillRect(60, 50, 380, 50);
+  ctx.fillRect(60, 120, 260, 24);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+// ---------- Room ----------
+const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x23262d, roughness: 0.9 });
+const floorMaterial = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.4, envMapIntensity: ENV_INTENSITY });
+
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 9.05), floorMaterial);
+floor.rotation.x = -Math.PI / 2;
+floor.position.set(0, 0, 1.475);
+floor.receiveShadow = true;
+scene.add(floor);
+
+const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(12, 9.05), wallMaterial);
+ceiling.rotation.x = Math.PI / 2;
+ceiling.position.set(0, 3.4, 1.475);
+scene.add(ceiling);
+
+// Side walls and the wall behind the camera
+const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(9.05, 3.4), wallMaterial);
+leftWall.rotation.y = Math.PI / 2;
+leftWall.position.set(-6, 1.7, 1.475);
+scene.add(leftWall);
+const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(9.05, 3.4), wallMaterial);
+rightWall.rotation.y = -Math.PI / 2;
+rightWall.position.set(6, 1.7, 1.475);
+scene.add(rightWall);
+const frontWall = new THREE.Mesh(new THREE.PlaneGeometry(12, 3.4), wallMaterial);
+frontWall.rotation.y = Math.PI;
+frontWall.position.set(0, 1.7, 6);
+scene.add(frontWall);
+
+// Back wall built from 4 pieces so there is a hole for the window (x 2..4, y 0.8..2.4)
+function addWallPiece(xMin, xMax, yMin, yMax) {
+  const piece = new THREE.Mesh(new THREE.BoxGeometry(xMax - xMin, yMax - yMin, 0.1), wallMaterial);
+  piece.position.set((xMin + xMax) / 2, (yMin + yMax) / 2, -3.1);
+  piece.receiveShadow = true;
+  scene.add(piece);
+}
+addWallPiece(-6, 2, 0, 3.4);
+addWallPiece(4, 6, 0, 3.4);
+addWallPiece(2, 4, 0, 0.8);
+addWallPiece(2, 4, 2.4, 3.4);
+
+// ---------- Window and night city ----------
+// Window frame bars (thin dark boxes)
+const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.6 });
+function addFrameBar(width, height, x, y) {
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(width, height, 0.06), frameMaterial);
+  bar.position.set(x, y, -3.02);
+  scene.add(bar);
+}
+addFrameBar(2.0, 0.04, 3, 2.4);
+addFrameBar(2.0, 0.04, 3, 0.8);
+addFrameBar(0.04, 1.6, 2, 1.6);
+addFrameBar(0.04, 1.6, 4, 1.6);
+addFrameBar(0.03, 1.6, 3, 1.6);
+addFrameBar(2.0, 0.03, 3, 1.6);
+
+// Faint glass pane (hidden from the depth of field pass)
+const windowGlass = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.0, 1.6),
+  new THREE.MeshBasicMaterial({ color: 0x8aa0c0, transparent: true, opacity: 0.05, depthWrite: false })
+);
+windowGlass.position.set(3, 1.6, -3.04);
+scene.add(windowGlass);
+
+// 12 lit boxes as the city skyline
+const CITY_BOX_COUNT = 12;
+const cityMesh = new THREE.InstancedMesh(
+  new THREE.BoxGeometry(1, 1, 1),
+  new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  CITY_BOX_COUNT
+);
+const cityDummy = new THREE.Object3D();
+const cityColor = new THREE.Color();
+for (let i = 0; i < CITY_BOX_COUNT; i++) {
+  const buildingHeight = 0.9 + ((i * 37) % 23) / 10;
+  const buildingWidth = 0.35 + ((i * 13) % 5) / 10;
+  cityDummy.scale.set(buildingWidth, buildingHeight, 0.5);
+  cityDummy.position.set(1.6 + i * 0.3, buildingHeight / 2 + 0.3, -5 - (i % 3) * 1.2);
+  cityDummy.updateMatrix();
+  cityMesh.setMatrixAt(i, cityDummy.matrix);
+  // Warm glow color 0xffcf7a at different brightness per building
+  cityColor.set(0xffcf7a).multiplyScalar(0.25 + ((i * 7) % 6) / 10);
+  cityMesh.setColorAt(i, cityColor);
+}
+scene.add(cityMesh);
+
+// Warm city glow coming through the window
+const cityGlowLight = new THREE.PointLight(0xffcf7a, 3, 6, 2);
+cityGlowLight.position.set(3, 1.6, -2.4);
+scene.add(cityGlowLight);
+
+// ---------- Wall screen ----------
+const screenGroup = new THREE.Group();
+screenGroup.position.set(0, 1.6, -3);
+scene.add(screenGroup);
+
+// Bezel: beveled rounded slab, slightly bigger than the screen
+const bezelShape = new THREE.Shape();
+const bezelWidth = 2.48, bezelHeight = 1.48, bezelRadius = 0.03;
+bezelShape.moveTo(-bezelWidth / 2 + bezelRadius, -bezelHeight / 2);
+bezelShape.lineTo(bezelWidth / 2 - bezelRadius, -bezelHeight / 2);
+bezelShape.quadraticCurveTo(bezelWidth / 2, -bezelHeight / 2, bezelWidth / 2, -bezelHeight / 2 + bezelRadius);
+bezelShape.lineTo(bezelWidth / 2, bezelHeight / 2 - bezelRadius);
+bezelShape.quadraticCurveTo(bezelWidth / 2, bezelHeight / 2, bezelWidth / 2 - bezelRadius, bezelHeight / 2);
+bezelShape.lineTo(-bezelWidth / 2 + bezelRadius, bezelHeight / 2);
+bezelShape.quadraticCurveTo(-bezelWidth / 2, bezelHeight / 2, -bezelWidth / 2, bezelHeight / 2 - bezelRadius);
+bezelShape.lineTo(-bezelWidth / 2, -bezelHeight / 2 + bezelRadius);
+bezelShape.quadraticCurveTo(-bezelWidth / 2, -bezelHeight / 2, -bezelWidth / 2 + bezelRadius, -bezelHeight / 2);
+const bezelGeometry = new THREE.ExtrudeGeometry(bezelShape, {
+  depth: 0.03, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 3
+});
+const bezel = addMesh(bezelGeometry, new THREE.MeshStandardMaterial({ color: 0x08090b, roughness: 0.4 }), screenGroup);
+bezel.position.z = -0.045;
+
+const SCREEN_BASE_EMISSIVE = 1.5;
+const screenMaterial = new THREE.MeshStandardMaterial({
+  color: 0x000000,
+  emissive: 0x4a8ad0,
+  emissiveMap: makeScreenTexture(),
+  emissiveIntensity: SCREEN_BASE_EMISSIVE,
+  roughness: 0.3
+});
+const screenPlane = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.4), screenMaterial);
+screenPlane.position.z = 0.0;
+screenGroup.add(screenPlane);
+
+// Screen light at z = -2.8
+const screenLight = new THREE.PointLight(0x4a8ad0, 10, 0, 2);
+screenLight.position.set(0, 1.6, -2.8);
+scene.add(screenLight);
+
+// ---------- Table ----------
+const tableGroup = new THREE.Group();
+scene.add(tableGroup);
+
+const walnutMaterial = new THREE.MeshStandardMaterial({
+  color: 0x4a2c1a, roughness: 0.35, map: makeWoodTexture(), envMapIntensity: ENV_INTENSITY
+});
+// Table top: 1.8 m wide, 0.04 m thick, top surface at 0.75 m
+addMesh(new THREE.CylinderGeometry(0.9, 0.9, 0.04, 96), walnutMaterial, tableGroup).position.y = 0.73;
+
+// Pedestal: lathe profile (radius, height) with 3 rings
+const pedestalProfile = [
+  [0.35, 0], [0.35, 0.03], [0.2, 0.05], [0.1, 0.1], [0.08, 0.2],
+  [0.12, 0.22], [0.12, 0.26], [0.08, 0.28], [0.07, 0.4],           // ring 1
+  [0.11, 0.42], [0.11, 0.46], [0.07, 0.48], [0.07, 0.58],          // ring 2
+  [0.1, 0.6], [0.1, 0.64], [0.07, 0.66], [0.07, 0.69], [0.28, 0.71] // ring 3 and flare under the top
+].map(([radius, height]) => new THREE.Vector2(radius, height));
+addMesh(new THREE.LatheGeometry(pedestalProfile, 48), walnutMaterial, tableGroup);
+
+// ---------- Helmets on folded cloths ----------
+const clothMaterial = new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 1.0 });
+const guardMaterial = new THREE.MeshStandardMaterial({ color: 0xb8bcc2, metalness: 0.8, roughness: 0.4, envMapIntensity: ENV_INTENSITY * 2 });
+const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x0d0d0f, roughness: 0.7 });
+
+// Two stacked boxes make a folded cloth, 0.4 x 0.3 m, 0.02 m high in total
+function makeFoldedCloth() {
+  const cloth = new THREE.Group();
+  addMesh(new THREE.BoxGeometry(0.4, 0.012, 0.3), clothMaterial, cloth).position.y = 0.006;
+  addMesh(new THREE.BoxGeometry(0.37, 0.008, 0.27), clothMaterial, cloth).position.y = 0.016;
+  return cloth;
+}
+
+// Helmet is built facing +z, with its bottom at local y = 0
+function makeHelmet(shellColor) {
+  const helmet = new THREE.Group();
+
+  // Shell: high-segment sphere, deformed and squashed, open at the bottom
+  const shellGeometry = new THREE.SphereGeometry(1, 64, 48, 0, Math.PI * 2, 0, Math.PI * 0.65);
+  const positions = shellGeometry.attributes.position;
+  for (let i = 0; i < positions.count; i++) {
+    const unitX = positions.getX(i), unitY = positions.getY(i), unitZ = positions.getZ(i);
+    const heightScale = unitY > 0 ? 0.17 : 0.11;           // taller dome, shorter lower lip
+    const bump = 1 + 0.025 * Math.sin(unitY * 5 + unitZ * 3); // slight hand-made irregularity
+    positions.setXYZ(i, unitX * 0.15 * bump, unitY * heightScale, unitZ * 0.17 * bump);
+  }
+  shellGeometry.computeVertexNormals();
+  const shellMaterial = new THREE.MeshPhysicalMaterial({
+    color: shellColor, roughness: 0.3, metalness: 0.2,
+    clearcoat: 1.0, clearcoatRoughness: 0.08, side: THREE.DoubleSide, envMapIntensity: ENV_INTENSITY * 2
+  });
+  const shell = addMesh(shellGeometry, shellMaterial, helmet);
+  shell.position.y = 0.09; // lowest guard point sits at helmet bottom
+
+  // Face guard: 4 horizontal and 2 vertical bars, tube radius 0.005 (0.01 m thick)
+  const guard = new THREE.Group();
+  guard.position.y = 0.09;
+  helmet.add(guard);
+  const barRadius = 0.005;
+  for (const barHeight of [0.03, -0.005, -0.04, -0.085]) {
+    const horizontalCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.125, barHeight, 0.1),
+      new THREE.Vector3(-0.06, barHeight, 0.185),
+      new THREE.Vector3(0.06, barHeight, 0.185),
+      new THREE.Vector3(0.125, barHeight, 0.1)
+    ]);
+    addMesh(new THREE.TubeGeometry(horizontalCurve, 24, barRadius, 8), guardMaterial, guard);
+  }
+  for (const barX of [-0.04, 0.04]) {
+    const verticalCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(barX, 0.03, 0.18),
+      new THREE.Vector3(barX, -0.03, 0.19),
+      new THREE.Vector3(barX, -0.085, 0.18)
+    ]);
+    addMesh(new THREE.TubeGeometry(verticalCurve, 12, barRadius, 8), guardMaterial, guard);
+  }
+
+  // Ear holes: dark discs on both sides
+  for (const side of [-1, 1]) {
+    const earHole = new THREE.Mesh(new THREE.CircleGeometry(0.025, 24), new THREE.MeshBasicMaterial({ color: 0x030303 }));
+    earHole.position.set(side * 0.1515, 0.09, -0.005);
+    earHole.rotation.y = side * Math.PI / 2;
+    helmet.add(earHole);
+  }
+
+  // Chin strap: lower half ring under the chin
+  const strap = addMesh(new THREE.TorusGeometry(0.11, 0.006, 8, 32, Math.PI), darkMaterial, helmet);
+  strap.rotation.z = Math.PI;
+  strap.scale.y = 0.8;
+  strap.position.set(0, 0.09, 0.14);
+
+  return helmet;
+}
+
+const helmetData = [
+  { x: -0.35, color: 0x8a1f2a, facing: Math.PI / 2 },   // crimson faces +x
+  { x: 0.35, color: 0xd2691e, facing: -Math.PI / 2 }    // orange faces -x
+];
+const glossLights = [];
+for (const data of helmetData) {
+  const cloth = makeFoldedCloth();
+  cloth.position.set(data.x, 0.75, 0);
+  scene.add(cloth);
+
+  const helmet = makeHelmet(data.color);
+  helmet.position.set(data.x, 0.77, 0);
+  helmet.rotation.y = data.facing;
+  scene.add(helmet);
+
+  // Small light whose position slides 0.02 m so the gloss highlight moves
+  const glossLight = new THREE.PointLight(0xffffff, 0.6, 1.5, 2);
+  glossLight.position.set(data.x, 1.15, 0.2);
+  glossLight.userData.baseX = data.x;
+  scene.add(glossLight);
+  glossLights.push(glossLight);
+}
+
+// ---------- Laptops ----------
+const aluminumMaterial = new THREE.MeshStandardMaterial({ color: 0xbfc3c8, metalness: 0.9, roughness: 0.35, envMapIntensity: ENV_INTENSITY * 3 });
+function makeLaptop() {
+  // Rounded rectangle, 0.33 x 0.23 m with corner radius 0.01 m (shrunk by the bevel size)
+  const halfWidth = (0.33 - 0.004) / 2, halfDepth = (0.23 - 0.004) / 2, cornerRadius = 0.01;
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfWidth + cornerRadius, -halfDepth);
+  shape.lineTo(halfWidth - cornerRadius, -halfDepth);
+  shape.quadraticCurveTo(halfWidth, -halfDepth, halfWidth, -halfDepth + cornerRadius);
+  shape.lineTo(halfWidth, halfDepth - cornerRadius);
+  shape.quadraticCurveTo(halfWidth, halfDepth, halfWidth - cornerRadius, halfDepth);
+  shape.lineTo(-halfWidth + cornerRadius, halfDepth);
+  shape.quadraticCurveTo(-halfWidth, halfDepth, -halfWidth, halfDepth - cornerRadius);
+  shape.lineTo(-halfWidth, -halfDepth + cornerRadius);
+  shape.quadraticCurveTo(-halfWidth, -halfDepth, -halfWidth + cornerRadius, -halfDepth);
+  // Total thickness 0.016 + 2 * 0.002 = 0.02 m
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.016, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.002, bevelSegments: 3
+  });
+  geometry.rotateX(-Math.PI / 2); // extrusion now points up
+  return new THREE.Mesh(geometry, aluminumMaterial);
+}
+for (const data of [{ x: -0.9, turn: 0.35 }, { x: 0.9, turn: -0.35 }]) {
+  const laptop = makeLaptop();
+  laptop.castShadow = true;
+  laptop.receiveShadow = true;
+  laptop.position.set(data.x, 0.752, 0.5);
+  laptop.rotation.y = data.turn;
+  scene.add(laptop);
+}
+
+// ---------- Forearm and hand (only this of the man) ----------
+const arm = new THREE.Group();
+arm.position.set(1.0, 0.8, -0.3);
+scene.add(arm);
+
+const suitMaterial = new THREE.MeshStandardMaterial({ color: 0x15181f, roughness: 0.8, side: THREE.DoubleSide });
+const shirtMaterial = new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 0.9 });
+const skinMaterial = new THREE.MeshStandardMaterial({ color: 0xc08a68, roughness: 0.6 });
+
+// Tapered lathed sleeve, cuff at local x = -0.03, widening toward the elbow (+x)
+const sleeveProfile = [[0.044, 0], [0.046, 0.05], [0.055, 0.15], [0.065, 0.25], [0.07, 0.33]]
+  .map(([radius, length]) => new THREE.Vector2(radius, length));
+const sleeve = addMesh(new THREE.LatheGeometry(sleeveProfile, 32), suitMaterial, arm);
+sleeve.rotation.z = -Math.PI / 2; // lathe axis now points along +x
+sleeve.position.x = -0.03;
+
+// Stitching: ring of tiny beads around the cuff
+for (let i = 0; i < 24; i++) {
+  const angle = (i / 24) * Math.PI * 2;
+  const bead = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.003, 0.003), shirtMaterial);
+  bead.position.set(-0.022, Math.cos(angle) * 0.0462, Math.sin(angle) * 0.0462);
+  arm.add(bead);
+}
+
+// White shirt cuff, 0.02 m long, peeking out of the sleeve
+const shirtCuff = addMesh(new THREE.CylinderGeometry(0.039, 0.039, 0.02, 24), shirtMaterial, arm);
+shirtCuff.rotation.z = Math.PI / 2;
+shirtCuff.position.x = -0.04;
+
+// Palm lying flat, pointing toward the table center (-x)
+addMesh(new THREE.BoxGeometry(0.09, 0.028, 0.085), skinMaterial, arm).position.set(-0.095, -0.004, 0);
+
+// Makes one finger that points along -x and bends from a knuckle pivot
+function makeFinger(length, knuckleX, knuckleZ, knuckleY) {
+  const pivot = new THREE.Group();
+  pivot.position.set(knuckleX, knuckleY, knuckleZ);
+  const fingerGeometry = new THREE.CapsuleGeometry(0.009, length, 4, 8);
+  fingerGeometry.rotateZ(Math.PI / 2);
+  fingerGeometry.translate(-length / 2 - 0.009, 0, 0);
+  addMesh(fingerGeometry, skinMaterial, pivot);
+  arm.add(pivot);
+  return pivot;
+}
+const indexFinger = makeFinger(0.065, -0.14, 0.03, -0.006);   // this finger taps
+makeFinger(0.075, -0.14, 0.01, -0.006);
+makeFinger(0.068, -0.14, -0.01, -0.006);
+makeFinger(0.055, -0.14, -0.03, -0.006);
+const thumb = makeFinger(0.05, -0.11, 0.045, -0.006);
+thumb.rotation.y = 0.6; // thumb angled outward
+
+// ---------- Lights ----------
+scene.add(new THREE.AmbientLight(0x14161c, 0.2));
+
+const spotLight = new THREE.SpotLight(0xfff0d6, 120, 0, 0.4, 0.8, 2);
+spotLight.position.set(0, 3.0, 0.1);
+spotLight.target.position.set(0, 0.75, 0);
+spotLight.castShadow = true;
+spotLight.shadow.mapSize.set(2048, 2048);
+spotLight.shadow.radius = 6;
+spotLight.shadow.bias = -0.0004;
+spotLight.shadow.camera.near = 0.5;
+spotLight.shadow.camera.far = 8;
+scene.add(spotLight, spotLight.target);
+
+// ---------- Dust in the spotlight (instanced billboards) ----------
+const DUST_COUNT = 220;
+const dustPlane = new THREE.PlaneGeometry(1, 1);
+const dustGeometry = new THREE.InstancedBufferGeometry();
+dustGeometry.index = dustPlane.index;
+dustGeometry.setAttribute('position', dustPlane.attributes.position);
+dustGeometry.setAttribute('uv', dustPlane.attributes.uv);
+const dustOffsets = new Float32Array(DUST_COUNT * 3);
+const dustSeeds = new Float32Array(DUST_COUNT);
+for (let i = 0; i < DUST_COUNT; i++) {
+  const angle = Math.random() * Math.PI * 2;
+  const radius = Math.sqrt(Math.random()) * 1.1;
+  dustOffsets[i * 3] = Math.cos(angle) * radius;
+  dustOffsets[i * 3 + 1] = 0.85 + Math.random() * 2.1;
+  dustOffsets[i * 3 + 2] = Math.sin(angle) * radius;
+  dustSeeds[i] = Math.random();
+}
+dustGeometry.setAttribute('offset', new THREE.InstancedBufferAttribute(dustOffsets, 3));
+dustGeometry.setAttribute('seed', new THREE.InstancedBufferAttribute(dustSeeds, 1));
+dustGeometry.instanceCount = DUST_COUNT;
+
+const dustMaterial = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 } },
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 offset;
+    attribute float seed;
+    uniform float uTime;
+    varying vec2 vUv;
+    varying float vAlpha;
+    void main() {
+      vUv = uv;
+      // Slow drift of 0.03 m per second plus a tiny wobble
+      vec3 driftDirection = normalize(vec3(0.6, -0.35, 0.4));
+      vec3 worldPosition = offset + driftDirection * 0.03 * (uTime - 7.6);
+      worldPosition += vec3(sin(uTime * 0.4 + seed * 40.0), cos(uTime * 0.3 + seed * 20.0), sin(uTime * 0.35 + seed * 60.0)) * 0.01;
+      vec4 viewPosition = viewMatrix * vec4(worldPosition, 1.0);
+      // Only visible inside the cone of the spotlight
+      float coneRadius = max((3.0 - worldPosition.y) * 0.4, 0.1);
+      float insideCone = 1.0 - smoothstep(0.5, 1.0, length(worldPosition.xz) / coneRadius);
+      float twinkle = 0.6 + 0.4 * sin(uTime * 1.5 + seed * 40.0);
+      float nearCameraFade = smoothstep(0.4, 1.2, -viewPosition.z);
+      vAlpha = insideCone * twinkle * nearCameraFade * 0.5;
+      viewPosition.xy += position.xy * 0.008;
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `
+    varying vec2 vUv;
+    varying float vAlpha;
+    void main() {
+      float softCircle = smoothstep(1.0, 0.0, length(vUv - 0.5) * 2.0);
+      gl_FragColor = vec4(vec3(1.0, 0.94, 0.84) * softCircle * vAlpha, 1.0);
+    }`
+});
+const dust = new THREE.Mesh(dustGeometry, dustMaterial);
+dust.frustumCulled = false;
+scene.add(dust);
+
+// ---------- Post processing ----------
+const renderTarget = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+// Depth of field (kept gentle so the image stays sharp)
+const bokehPass = new BokehPass(scene, camera, { focus: 2.5, aperture: 0.004, maxblur: 0.006 });
+// The depth pre-pass must ignore dust and glass (they would break the depth map)
+const bokehOriginalRender = bokehPass.render.bind(bokehPass);
+bokehPass.render = (...args) => {
+  dust.visible = false;
+  windowGlass.visible = false;
+  bokehOriginalRender(...args);
+  dust.visible = true;
+  windowGlass.visible = true;
+};
+composer.addPass(bokehPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.35, 0.4, 0.9);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// Grade: vignette, film grain, fade in and out
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime; uniform float uFade; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float vignette = smoothstep(0.95, 0.35, length(vUv - 0.5));
+      color *= mix(0.55, 1.0, vignette);
+      color += (hash(vUv * 1000.0 + fract(uTime) * 50.0) - 0.5) * 0.035;
+      gl_FragColor = vec4(color * uFade, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- Camera path ----------
+// 3 key points: start, 7 s keyframe, end at 15 s
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 3.2, 1.2),
+  new THREE.Vector3(1.0, 2.2, 1.5),
+  new THREE.Vector3(1.6, 1.3, 1.6)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 0.75, 0),
+  new THREE.Vector3(0, 0.85, 0),
+  new THREE.Vector3(0, 0.85, 0)
+]);
+const lookTarget = new THREE.Vector3();
+const cameraDirection = new THREE.Vector3();
+
+// Points the camera focuses on
+const laptopFocusPoint = new THREE.Vector3(0, 0.76, 0.5);
+const helmetFocusPoint = new THREE.Vector3(0, 0.9, 0);
+const focusPoint = new THREE.Vector3();
+
+// ---------- Resize to the largest 16:9 box ----------
+function resize() {
+  let width = window.innerWidth;
+  let height = Math.round(width / ASPECT_RATIO);
+  if (height > window.innerHeight) {
+    height = window.innerHeight;
+    width = Math.round(height * ASPECT_RATIO);
+  }
+  renderer.setSize(width, height);
+  composer.setSize(width, height);
+  renderer.domElement.style.left = Math.round((window.innerWidth - width) / 2) + 'px';
+  renderer.domElement.style.top = Math.round((window.innerHeight - height) / 2) + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- Master clock: everything comes from t ----------
+const startMilliseconds = performance.now();
+
+function frame() {
+  const t = ((performance.now() - startMilliseconds) / 1000) % TOTAL_DURATION_SECONDS;
+
+  // Camera: piecewise time so the curve middle point lands at 7 s, then smooth ease at both ends
+  const linearProgress = t < 7 ? (t / 7) * 0.5 : 0.5 + ((t - 7) / 8) * 0.5;
+  const easedProgress = smoothstep(0, 1, Math.min(linearProgress, 1));
+  camera.position.copy(cameraPositionCurve.getPoint(easedProgress));
+  // Tiny handheld sway
+  camera.position.x += Math.sin(t * 0.9) * 0.004;
+  camera.position.y += Math.sin(t * 0.7 + 1) * 0.003;
+  cameraLookCurve.getPoint(easedProgress, lookTarget);
+  camera.lookAt(lookTarget);
+
+  // Depth of field focus: laptops first, helmets from 6 s
+  focusPoint.lerpVectors(laptopFocusPoint, helmetFocusPoint, smoothstep(5.5, 6.5, t));
+  camera.getWorldDirection(cameraDirection);
+  bokehPass.uniforms['focus'].value = focusPoint.clone().sub(camera.position).dot(cameraDirection);
+
+  // Payoff at 13 s: screen glow up 40 percent, spotlight down 20 percent
+  const screenPulse = bump(t, 13, 0.5);
+  const spotDip = bump(t, 13, 0.6);
+  screenMaterial.emissiveIntensity = SCREEN_BASE_EMISSIVE * (1 + 0.4 * screenPulse);
+  screenLight.intensity = 10 * (1 + 0.4 * screenPulse);
+  spotLight.intensity = 120 * (1 - 0.2 * spotDip);
+  bloomPass.strength = 0.35 + 0.15 * screenPulse;
+
+  // Gloss highlight lights slide about 0.02 m
+  for (const glossLight of glossLights) {
+    glossLight.position.x = glossLight.userData.baseX + 0.01 * Math.sin((t / TOTAL_DURATION_SECONDS) * Math.PI * 2);
+  }
+
+  // Index finger taps once at 11 s (negative z rotation lifts the finger)
+  indexFinger.rotation.z = -0.4 * bump(t, 11, 0.1);
+
+  // Dust and grade
+  dustMaterial.uniforms.uTime.value = t;
+  gradePass.uniforms.uTime.value = t;
+  gradePass.uniforms.uFade.value = smoothstep(0, 0.8, t) * (1 - smoothstep(TOTAL_DURATION_SECONDS - 0.6, TOTAL_DURATION_SECONDS, t));
+
+  composer.render();
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>

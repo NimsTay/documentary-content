@@ -17,6 +17,8 @@ export default function App() {
   const [docName, setDocName] = useState("");
   // Which page is shown
   const [orientation, setOrientation] = useState<Orientation>("horizontal");
+  // Whether the dark theme is on, remembered between visits
+  const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem("theme") === "dark");
 
   // Open the typed doc (runs for the button and for the Enter key)
   function openDoc(event: FormEvent) {
@@ -24,9 +26,16 @@ export default function App() {
     setDocName(docNameInput);
   }
 
+  // Switch between the light and dark theme and save the choice
+  function toggleDarkMode() {
+    const nextIsDarkMode = !isDarkMode;
+    setIsDarkMode(nextIsDarkMode);
+    localStorage.setItem("theme", nextIsDarkMode ? "dark" : "light");
+  }
+
   return (
-    // The orientation class sets the page color and the shape of every scene picture (see App.css)
-    <div className={"app " + orientation}>
+    // The orientation class sets the page color and the shape of every scene picture, the dark class swaps the colors (see App.css)
+    <div className={"app " + orientation + (isDarkMode ? " dark" : "")}>
       <header className="masthead">
         <h1>Video Studio</h1>
 
@@ -48,6 +57,11 @@ export default function App() {
             </button>
           ))}
         </nav>
+
+        {/* Switches the whole app between the light and dark colors */}
+        <button type="button" className="theme-toggle" aria-pressed={isDarkMode} onClick={toggleDarkMode}>
+          {isDarkMode ? "Light mode" : "Dark mode"}
+        </button>
       </header>
 
       {docName === "" ? (

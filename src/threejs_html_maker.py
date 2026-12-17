@@ -2,6 +2,7 @@
 # using the scene's "Threejs-prompt:" in inputs/<doc_name>/narrative.md.
 # Run narration_voice_generator.py first: each animation is made exactly as long as the scene's narration in audio/<doc_name>/scene_N.*
 # For each scene it starts a new headless Claude session that runs the /threejs-animation-maker skill.
+# Vertical videos run the /threejs-graphic-maker skill instead, which also gets the scene image (images/<doc_name>/vertical/scene_N-mobile.*) to match.
 # The files are saved as threejs_animations/<doc_name>/scene_N.html.
 # Scenes whose HTML already exists are skipped. Delete an HTML file to remake it.
 # threejs_scene_renderer.py runs this script and then turns the animations into narrated video clips.
@@ -14,7 +15,7 @@ import re
 import subprocess
 import sys
 from dotenv import load_dotenv
-from orientation_settings import file_suffix, screen_ratio, orientation_folder
+from orientation_settings import is_vertical, file_suffix, screen_ratio, orientation_folder
 
 # The doc name is passed in by the orchestrator
 doc_name = sys.argv[1]
@@ -24,6 +25,7 @@ content_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 narrative_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "narrative" + file_suffix + ".md")
 animation_scenes_path = os.path.join(content_folder, "inputs", doc_name, orientation_folder, "animation_scenes_type" + file_suffix + ".json")
 audio_folder = os.path.join(content_folder, "audio", doc_name, orientation_folder)
+images_folder = os.path.join(content_folder, "images", doc_name, orientation_folder)
 html_folder = os.path.join(content_folder, "threejs_animations", doc_name, orientation_folder)
 os.makedirs(html_folder, exist_ok=True)
 
@@ -62,13 +64,19 @@ def get_threejs_prompts(narrative_path):
     return threejs_prompts
 
 
-def make_html_with_claude(threejs_prompt, audio_seconds, html_path):
-    # Starts a new headless Claude session that runs the /threejs-animation-maker skill with all of its inputs
-    skill_prompt = ("/threejs-animation-maker Animation prompt: " + threejs_prompt
-                    + " Screen ratio: a " + screen_ratio + " video. Duration: " + str(round(audio_seconds, 2)) + " seconds."
-                    + " You are running non-interactively with no user to answer questions. Do not ask anything, all the inputs are given."
-                    + " Save the single HTML file to exactly this path, overwriting it if it exists: " + html_path
-                    + " Do not publish an artifact and do not open or run the HTML.")
+def make_html_with_claude(threejs_prompt, audio_seconds, scene_image_path, html_path):
+    # Starts a new headless Claude session that runs a Three.js skill with all of its inputs
+    duration_text = str(round(audio_seconds, 2)) + " seconds."
+    if is_vertical:
+        skill_prompt = ("/threejs-graphic-maker Scene prompt: " + threejs_prompt
+                        + " Orientation: vertical. Duration: " + duration_text
+                        + " Scene image: " + scene_image_path)
+    else:
+        skill_prompt = ("/threejs-animation-maker Animation prompt: " + threejs_prompt
+                        + " Screen ratio: a " + screen_ratio + " video. Duration: " + duration_text)
+    skill_prompt += (" You are running non-interactively with no user to answer questions. Do not ask anything, all the inputs are given."
+                     + " Save the single HTML file to exactly this path, overwriting it if it exists: " + html_path
+                     + " Do not publish an artifact and do not open or run the HTML.")
     subprocess.run([claude_cli_path, "-p", skill_prompt, "--allowedTools", claude_allowed_tools], stdin=subprocess.DEVNULL, check=True)
 
 
@@ -99,8 +107,13 @@ for scene_position, scene_number in enumerate(threejs_prompts, start=1):
         continue
     audio_seconds = get_media_seconds(audio_files[0])
 
-    print("Making the HTML with /threejs-animation-maker, " + str(round(audio_seconds, 2)) + " seconds long", flush=True)
-    make_html_with_claude(threejs_prompts[scene_number], audio_seconds, unfinished_html_path)
+    # The scene image for the vertical skill to match, "none" if it has not been made
+    image_files = glob.glob(os.path.join(images_folder, scene_name + ".*"))
+    scene_image_path = image_files[0] if image_files else "none"
+
+    skill_name = "/threejs-graphic-maker" if is_vertical else "/threejs-animation-maker"
+    print("Making the HTML with " + skill_name + ", " + str(round(audio_seconds, 2)) + " seconds long", flush=True)
+    make_html_with_claude(threejs_prompts[scene_number], audio_seconds, scene_image_path, unfinished_html_path)
     os.rename(unfinished_html_path, html_path)
     print("Saved " + html_path, flush=True)
 

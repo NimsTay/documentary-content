@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Legal hall</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- basic settings ----------
+const VIDEO_DURATION_SECONDS = 15.12;
+const CAMERA_KEYFRAMES_END_SECONDS = 14;
+const ASPECT_RATIO = 16 / 9;
+const TABLE_TOP_HEIGHT = 0.76;
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.VSMShadowMap; // soft shadows that respect shadow.radius
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const skyColor = new THREE.Color(0xbcd6f5);
+scene.background = skyColor;
+scene.fog = new THREE.FogExp2(0xfff0d8, 0.008); // dust fog
+
+// environment reflections for brass and clear coat
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(38, ASPECT_RATIO, 0.05, 60);
+
+// ---------- canvas textures ----------
+// white canvas with dark specks (pitting), grain lines or veins; multiplied by the material color
+function makeDetailTexture(kind, repeatX, repeatY) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 512, 512);
+  if (kind === 'pitting') {
+    for (let i = 0; i < 2500; i++) {
+      ctx.fillStyle = 'rgba(60,55,50,' + (0.05 + Math.random() * 0.2) + ')';
+      ctx.beginPath();
+      ctx.arc(Math.random() * 512, Math.random() * 512, 0.5 + Math.random() * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  if (kind === 'grain') {
+    for (let i = 0; i < 260; i++) {
+      ctx.strokeStyle = 'rgba(0,0,0,' + (0.04 + Math.random() * 0.12) + ')';
+      ctx.lineWidth = 0.5 + Math.random() * 1.5;
+      const y = Math.random() * 512;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(170, y + Math.random() * 8 - 4, 340, y + Math.random() * 8 - 4, 512, y);
+      ctx.stroke();
+    }
+  }
+  if (kind === 'marble') {
+    for (let i = 0; i < 30; i++) {
+      ctx.strokeStyle = 'rgba(70,70,80,' + (0.05 + Math.random() * 0.12) + ')';
+      ctx.lineWidth = 0.5 + Math.random() * 1.5;
+      ctx.beginPath();
+      let x = Math.random() * 512;
+      let y = 0;
+      ctx.moveTo(x, y);
+      while (y < 512) {
+        x += Math.random() * 30 - 15;
+        y += 20 + Math.random() * 20;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(repeatX, repeatY);
+  texture.anisotropy = 8;
+  return texture;
+}
+
+// ---------- materials ----------
+const stoneMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d2c4, roughness: 0.85, map: makeDetailTexture('pitting', 3, 2) });
+const columnStoneMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d2c4, roughness: 0.85, map: makeDetailTexture('pitting', 4, 6) });
+const floorMaterial = new THREE.MeshStandardMaterial({ color: 0x9a948a, roughness: 0.2, metalness: 0.05, map: makeDetailTexture('marble', 6, 5) });
+const oakMaterial = new THREE.MeshPhysicalMaterial({ color: 0x5a3a22, roughness: 0.35, clearcoat: 1.0, clearcoatRoughness: 0.1, map: makeDetailTexture('grain', 1, 1) });
+const leatherMaterial = new THREE.MeshStandardMaterial({ color: 0x2a1a12, roughness: 0.45 });
+const brassMaterial = new THREE.MeshStandardMaterial({ color: 0xb8913a, metalness: 0.9, roughness: 0.3, emissive: 0xb8913a, emissiveIntensity: 0 });
+const paperMaterial = new THREE.MeshStandardMaterial({ color: 0x8aa57a, roughness: 0.8 });
+const bandMaterial = new THREE.MeshStandardMaterial({ color: 0xd8c8a0, roughness: 0.7 });
+const stitchMaterial = new THREE.MeshStandardMaterial({ color: 0xc8b078, roughness: 0.6 });
+const doorMaterial = new THREE.MeshStandardMaterial({ color: 0x2a1a10, roughness: 0.5, map: makeDetailTexture('grain', 1, 1) });
+const skyPlaneMaterial = new THREE.MeshBasicMaterial({ color: skyColor.clone().multiplyScalar(1.3), fog: false });
+
+// helper: add a mesh to the scene with shadows on
+function addMesh(geometry, material, x, y, z) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+// ---------- room: floor, ceiling, walls with window and door openings ----------
+addMesh(new THREE.PlaneGeometry(20, 15), floorMaterial, 0, 0, 0.5).rotation.x = -Math.PI / 2;
+const ceiling = addMesh(new THREE.PlaneGeometry(20, 15), stoneMaterial, 0, 7, 0.5);
+ceiling.rotation.x = Math.PI / 2;
+ceiling.castShadow = false;
+
+// a wall block between x0..x1 and y0..y1 on the back wall (z = -7.25, 0.5 m thick)
+function addBackWallBlock(x0, x1, y0, y1) {
+  addMesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, 0.5), stoneMaterial, (x0 + x1) / 2, (y0 + y1) / 2, -7.25);
+}
+addBackWallBlock(-10, -0.8, 0, 7);    // left of window
+addBackWallBlock(0.8, 6.3, 0, 7);     // right of window, left of door
+addBackWallBlock(7.7, 10, 0, 7);      // right of door
+addBackWallBlock(6.3, 7.7, 2.5, 7);   // above door
+addBackWallBlock(-0.8, 0.8, 0, 0.6);  // below window
+addBackWallBlock(-0.8, 0.8, 4.0, 7);  // above window
+
+// side walls and front wall
+addMesh(new THREE.BoxGeometry(0.5, 7, 15), stoneMaterial, -10.25, 3.5, 0.5);
+addMesh(new THREE.BoxGeometry(0.5, 7, 15), stoneMaterial, 10.25, 3.5, 0.5);
+addMesh(new THREE.BoxGeometry(20, 7, 0.5), stoneMaterial, 0, 3.5, 8.25);
+
+// bright sky seen through the window
+const skyBackdrop = new THREE.Mesh(new THREE.PlaneGeometry(30, 16), skyPlaneMaterial);
+skyBackdrop.position.set(0, 3, -9);
+scene.add(skyBackdrop);
+
+// window frame bars (1.6 x 3.4 m window centered at y = 2.3)
+addMesh(new THREE.BoxGeometry(0.06, 3.4, 0.08), stoneMaterial, 0, 2.3, -7.1);
+addMesh(new THREE.BoxGeometry(1.6, 0.06, 0.08), stoneMaterial, 0, 2.6, -7.1);
+
+// door 1.4 x 2.5 m with two inset panels and a brass knob
+addMesh(new THREE.BoxGeometry(1.4, 2.5, 0.1), doorMaterial, 7, 1.25, -7.15);
+addMesh(new THREE.BoxGeometry(1.0, 0.9, 0.04), doorMaterial, 7, 0.9, -7.08);
+addMesh(new THREE.BoxGeometry(1.0, 0.9, 0.04), doorMaterial, 7, 1.95, -7.08);
+addMesh(new THREE.SphereGeometry(0.04, 16, 12), brassMaterial, 6.45, 1.2, -7.05);
+
+// ---------- stone columns: lathe shaft with fluting, square plinth ----------
+const columnProfilePoints = [
+  [0.42, 0], [0.42, 0.1], [0.36, 0.18], [0.35, 0.35], [0.32, 4.3],
+  [0.38, 4.4], [0.43, 4.55], [0.45, 4.7], [0.45, 4.75], [0, 4.75]
+].map(point => new THREE.Vector2(point[0], point[1]));
+const columnGeometry = new THREE.LatheGeometry(columnProfilePoints, 96);
+
+// carve 16 flutes into the shaft part of the lathe
+const columnPositions = columnGeometry.attributes.position;
+for (let i = 0; i < columnPositions.count; i++) {
+  const x = columnPositions.getX(i);
+  const y = columnPositions.getY(i);
+  const z = columnPositions.getZ(i);
+  if (y > 0.3 && y < 4.35) {
+    const angleAroundColumn = Math.atan2(z, x);
+    const fluteScale = 1 - 0.03 * (0.5 + 0.5 * Math.cos(angleAroundColumn * 16));
+    columnPositions.setX(i, x * fluteScale);
+    columnPositions.setZ(i, z * fluteScale);
+  }
+}
+columnGeometry.computeVertexNormals();
+
+const plinthGeometry = new THREE.BoxGeometry(0.9, 0.25, 0.9);
+for (const columnX of [-6, -2, 2, 6]) {
+  addMesh(plinthGeometry, columnStoneMaterial, columnX, 0.125, -6);
+  addMesh(columnGeometry, columnStoneMaterial, columnX, 0.25, -6);
+}
+
+// ---------- table: beveled top, frieze, turned lathe legs ----------
+const tableTopShape = new THREE.Shape();
+tableTopShape.moveTo(-1.485, -0.585);
+tableTopShape.lineTo(1.485, -0.585);
+tableTopShape.lineTo(1.485, 0.585);
+tableTopShape.lineTo(-1.485, 0.585);
+tableTopShape.closePath();
+const tableTopGeometry = new THREE.ExtrudeGeometry(tableTopShape, { depth: 0.02, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.015, bevelSegments: 3 });
+tableTopGeometry.rotateX(-Math.PI / 2);
+addMesh(tableTopGeometry, oakMaterial, 0, TABLE_TOP_HEIGHT - 0.035, 0);
+
+// frieze under the top
+addMesh(new THREE.BoxGeometry(2.8, 0.08, 1.0), oakMaterial, 0, 0.67, 0);
+
+const legProfilePoints = [
+  [0.05, 0], [0.055, 0.03], [0.035, 0.08], [0.04, 0.2], [0.065, 0.3], [0.035, 0.4],
+  [0.05, 0.55], [0.065, 0.66], [0.06, 0.71], [0, 0.71]
+].map(point => new THREE.Vector2(point[0], point[1]));
+const legGeometry = new THREE.LatheGeometry(legProfilePoints, 32);
+for (const legX of [-1.35, 1.35]) {
+  for (const legZ of [-0.5, 0.5]) {
+    addMesh(legGeometry, oakMaterial, legX, 0, legZ);
+  }
+}
+
+// ---------- leather folder with stitched edge ----------
+const folderShape = new THREE.Shape();
+folderShape.moveTo(-0.195, -0.145);
+folderShape.lineTo(0.195, -0.145);
+folderShape.lineTo(0.195, 0.145);
+folderShape.lineTo(-0.195, 0.145);
+folderShape.closePath();
+const folderGeometry = new THREE.ExtrudeGeometry(folderShape, { depth: 0.02, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 2 });
+folderGeometry.rotateX(-Math.PI / 2);
+addMesh(folderGeometry, leatherMaterial, 0, TABLE_TOP_HEIGHT + 0.005, 0.1);
+
+const stitchPath = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.17, 0, -0.12), new THREE.Vector3(0, 0, -0.125), new THREE.Vector3(0.17, 0, -0.12),
+  new THREE.Vector3(0.175, 0, 0), new THREE.Vector3(0.17, 0, 0.12),
+  new THREE.Vector3(0, 0, 0.125), new THREE.Vector3(-0.17, 0, 0.12), new THREE.Vector3(-0.175, 0, 0)
+], true, 'catmullrom', 0.05);
+addMesh(new THREE.TubeGeometry(stitchPath, 160, 0.002, 6, true), stitchMaterial, 0, TABLE_TOP_HEIGHT + 0.0305, 0.1);
+
+// ---------- brass pen (lathe) lying at 30 degrees over the folder ----------
+const penProfilePoints = [
+  [0, -0.07], [0.002, -0.069], [0.005, -0.06], [0.0065, -0.03], [0.0065, 0.03],
+  [0.0055, 0.05], [0.003, 0.068], [0, 0.07]
+].map(point => new THREE.Vector2(point[0], point[1]));
+const penGroup = new THREE.Group();
+penGroup.position.set(0.02, TABLE_TOP_HEIGHT + 0.03 + 0.007, 0.1);
+penGroup.rotation.y = Math.PI / 6; // 30 degrees
+const penMesh = new THREE.Mesh(new THREE.LatheGeometry(penProfilePoints, 24), brassMaterial);
+penMesh.rotation.z = Math.PI / 2; // lay the lathe axis along x
+penMesh.castShadow = true;
+penGroup.add(penMesh);
+scene.add(penGroup);
+
+// ---------- paper bundle stacks (3 bundles each) ----------
+const bundleShape = new THREE.Shape();
+bundleShape.moveTo(-0.076, -0.031);
+bundleShape.lineTo(0.076, -0.031);
+bundleShape.lineTo(0.076, 0.031);
+bundleShape.lineTo(-0.076, 0.031);
+bundleShape.closePath();
+const bundleGeometry = new THREE.ExtrudeGeometry(bundleShape, { depth: 0.022, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 2 });
+bundleGeometry.rotateX(-Math.PI / 2);
+
+// thin band: a rectangular ring around the bundle cross-section, extruded 1.2 cm along x
+const bandShape = new THREE.Shape();
+bandShape.moveTo(-0.0365, -0.0165);
+bandShape.lineTo(0.0365, -0.0165);
+bandShape.lineTo(0.0365, 0.0165);
+bandShape.lineTo(-0.0365, 0.0165);
+bandShape.closePath();
+const bandHole = new THREE.Path();
+bandHole.moveTo(-0.035, -0.015);
+bandHole.lineTo(-0.035, 0.015);
+bandHole.lineTo(0.035, 0.015);
+bandHole.lineTo(0.035, -0.015);
+bandHole.closePath();
+bandShape.holes.push(bandHole);
+const bandGeometry = new THREE.ExtrudeGeometry(bandShape, { depth: 0.012, bevelEnabled: false });
+bandGeometry.translate(0, 0, -0.006);
+bandGeometry.rotateY(Math.PI / 2);
+
+for (const stackX of [-0.7, 0.7]) {
+  for (let bundleIndex = 0; bundleIndex < 3; bundleIndex++) {
+    const bundleBaseY = TABLE_TOP_HEIGHT + bundleIndex * 0.03;
+    addMesh(bundleGeometry, paperMaterial, stackX, bundleBaseY + 0.004, 0);
+    addMesh(bandGeometry, bandMaterial, stackX, bundleBaseY + 0.015, 0);
+  }
+}
+
+// ---------- lights ----------
+scene.add(new THREE.AmbientLight(0xb0aca4, 0.5));
+scene.add(new THREE.HemisphereLight(0xbcd6f5, 0x9a948a, 0.25)); // soft fill
+
+// window sun: placed so its rays pass through the window and reach the table
+const sunLightPosition = new THREE.Vector3(0, 3.4, -11);
+const sun = new THREE.DirectionalLight(0xfff0d0, 3);
+sun.position.copy(sunLightPosition);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.radius = 3;
+sun.shadow.blurSamples = 16;
+sun.shadow.bias = -0.0005;
+sun.shadow.camera.left = -9;
+sun.shadow.camera.right = 9;
+sun.shadow.camera.top = 9;
+sun.shadow.camera.bottom = -9;
+sun.shadow.camera.near = 0.5;
+sun.shadow.camera.far = 30;
+scene.add(sun);
+scene.add(sun.target);
+
+// ---------- visible light beam (faint additive box along the sun rays) ----------
+const beamMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  blending: THREE.AdditiveBlending,
+  uniforms: { uBeamStrength: { value: 0.05 } },
+  vertexShader: `
+    varying float vAlongBeam;
+    varying vec3 vNormalView;
+    varying vec3 vPositionView;
+    void main() {
+      vAlongBeam = position.z + 0.5;
+      vNormalView = normalMatrix * normal;
+      vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+      vPositionView = viewPosition.xyz;
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `
+    uniform float uBeamStrength;
+    varying float vAlongBeam;
+    varying vec3 vNormalView;
+    varying vec3 vPositionView;
+    void main() {
+      float facing = abs(dot(normalize(vNormalView), normalize(vPositionView)));
+      float fadeEnds = smoothstep(0.0, 0.15, vAlongBeam) * (1.0 - smoothstep(0.7, 1.0, vAlongBeam));
+      float alpha = uBeamStrength * facing * facing * fadeEnds;
+      gl_FragColor = vec4(1.0, 0.92, 0.75, alpha);
+    }`
+});
+const beamMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), beamMaterial);
+scene.add(beamMesh);
+
+// ---------- dust motes: instanced billboards drifting at 0.04 m/s ----------
+const MOTE_COUNT = 500;
+const moteBeamStart = sunLightPosition.clone().lerp(new THREE.Vector3(0, TABLE_TOP_HEIGHT, 0), 0.34);
+const moteBeamEnd = new THREE.Vector3(0, TABLE_TOP_HEIGHT + 0.3, 0);
+const moteMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uBeamSlideX: { value: 0 } },
+  vertexShader: `
+    uniform float uTime;
+    uniform float uBeamSlideX;
+    varying vec2 vQuadUv;
+    varying float vTwinkle;
+    varying float vNearFade;
+    void main() {
+      vec3 basePosition = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+      float phase = fract(sin(dot(basePosition, vec3(12.9, 78.2, 37.7))) * 43758.5) * 6.2831;
+      // slow drift: amplitude 0.13 m at 0.3 rad/s gives a top speed of about 0.04 m/s
+      vec3 drift = vec3(sin(uTime * 0.3 + phase), sin(uTime * 0.25 + phase * 1.7), cos(uTime * 0.28 + phase * 2.0)) * 0.13;
+      float alongBeam = clamp((basePosition.z + 11.0) / 11.0, 0.0, 1.0);
+      vec3 worldPosition = basePosition + drift + vec3(uBeamSlideX * alongBeam, 0.0, 0.0);
+      vec4 viewPosition = viewMatrix * vec4(worldPosition, 1.0);
+      viewPosition.xy += position.xy * 0.014;
+      vQuadUv = position.xy * 2.0;
+      vTwinkle = 0.6 + 0.4 * sin(uTime * 1.5 + phase * 3.0);
+      vNearFade = smoothstep(0.4, 1.6, -viewPosition.z);
+      gl_Position = projectionMatrix * viewPosition;
+    }`,
+  fragmentShader: `
+    varying vec2 vQuadUv;
+    varying float vTwinkle;
+    varying float vNearFade;
+    void main() {
+      float softCircle = smoothstep(1.0, 0.0, length(vQuadUv));
+      gl_FragColor = vec4(1.0, 0.93, 0.78, softCircle * 0.5 * vTwinkle * vNearFade);
+    }`
+});
+const moteMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), moteMaterial, MOTE_COUNT);
+const moteMatrix = new THREE.Matrix4();
+for (let i = 0; i < MOTE_COUNT; i++) {
+  const positionAlongBeam = Math.random();
+  const motePosition = moteBeamStart.clone().lerp(moteBeamEnd, positionAlongBeam);
+  motePosition.x += (Math.random() - 0.5) * 1.3;
+  motePosition.y += (Math.random() - 0.5) * 1.0;
+  moteMatrix.setPosition(motePosition);
+  moteMesh.setMatrixAt(i, moteMatrix);
+}
+moteMesh.frustumCulled = false;
+scene.add(moteMesh);
+
+// ---------- post processing ----------
+const composerTarget = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+const depthOfFieldPass = new BokehPass(scene, camera, { focus: 3, aperture: 0.00012, maxblur: 0.006 });
+composer.addPass(depthOfFieldPass);
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.35, 0.4, 1.1);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// grade pass: vignette, film grain and fade in / out
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uFade;
+    varying vec2 vUv;
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      float distanceFromCenter = distance(vUv, vec2(0.5));
+      color.rgb *= 1.0 - smoothstep(0.35, 0.85, distanceFromCenter) * 0.35;
+      float grain = fract(sin(dot(vUv * 1000.0 + uTime, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      color.rgb += grain * 0.03;
+      color.rgb *= 1.0 - uFade;
+      gl_FragColor = color;
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- 16:9 framing ----------
+function resizeToWindow() {
+  let width = window.innerWidth;
+  let height = width / ASPECT_RATIO;
+  if (height > window.innerHeight) {
+    height = window.innerHeight;
+    width = height * ASPECT_RATIO;
+  }
+  renderer.setSize(width, height);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(width, height);
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------- camera path ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-1.0, 0.7, 3.0),
+  new THREE.Vector3(-0.3, 0.9, 1.8),
+  new THREE.Vector3(0.4, 1.1, 1.2)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 0.8, 0),
+  new THREE.Vector3(0, 1.0, -1),
+  new THREE.Vector3(0, 2.5, -7)
+]);
+
+function smootherStep(value) {
+  return value * value * value * (value * (value * 6 - 15) + 10);
+}
+function smoothStep(edgeStart, edgeEnd, value) {
+  const clamped = Math.min(Math.max((value - edgeStart) / (edgeEnd - edgeStart), 0), 1);
+  return clamped * clamped * (3 - 2 * clamped);
+}
+
+const folderWorldPosition = new THREE.Vector3(0, 0.79, 0.1);
+const windowWorldPosition = new THREE.Vector3(0, 2.3, -7);
+const cameraPosition = new THREE.Vector3();
+const cameraLookTarget = new THREE.Vector3();
+const sunTargetPosition = new THREE.Vector3();
+const beamStart = new THREE.Vector3();
+const beamEnd = new THREE.Vector3();
+
+// ---------- master clock: everything below derives from t ----------
+const startTimeMs = performance.now();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const t = ((performance.now() - startTimeMs) / 1000) % VIDEO_DURATION_SECONDS;
+
+  // camera: eased 0..1 progress over the keyframes (7 s keyframe sits at the curve midpoint)
+  const cameraProgress = smootherStep(Math.min(t / CAMERA_KEYFRAMES_END_SECONDS, 1));
+  cameraPositionCurve.getPoint(cameraProgress, cameraPosition);
+  cameraLookCurve.getPoint(cameraProgress, cameraLookTarget);
+  cameraPosition.x += Math.sin(t * 0.7) * 0.004; // tiny handheld sway
+  cameraPosition.y += Math.sin(t * 0.9 + 1.0) * 0.003;
+  camera.position.copy(cameraPosition);
+  camera.lookAt(cameraLookTarget);
+
+  // depth of field: folder first, then shifts to the window at 9 s
+  const focusMix = smoothStep(8.6, 9.6, t);
+  const folderDistance = camera.position.distanceTo(folderWorldPosition);
+  const windowDistance = camera.position.distanceTo(windowWorldPosition);
+  depthOfFieldPass.uniforms['focus'].value = folderDistance + (windowDistance - folderDistance) * focusMix;
+
+  // sun: brightens 30 percent, beam slides 1.0 m across the table
+  const videoProgress = t / VIDEO_DURATION_SECONDS;
+  sun.intensity = 3 * (1 + 0.3 * videoProgress);
+  const beamSlideX = -0.5 + smoothStep(0, 1, videoProgress);
+  sunTargetPosition.set(beamSlideX, TABLE_TOP_HEIGHT, 0);
+  sun.target.position.copy(sunTargetPosition);
+
+  // visible beam box from the window to the table
+  beamStart.copy(sunLightPosition).lerp(sunTargetPosition, 0.34);
+  beamEnd.copy(sunTargetPosition);
+  beamMesh.position.copy(beamStart).lerp(beamEnd, 0.5);
+  beamMesh.lookAt(beamEnd);
+  beamMesh.scale.set(1.5, 2.6, beamStart.distanceTo(beamEnd));
+  beamMaterial.uniforms.uBeamStrength.value = 0.05 * (1 + 0.3 * videoProgress);
+
+  // dust motes
+  moteMaterial.uniforms.uTime.value = t;
+  moteMaterial.uniforms.uBeamSlideX.value = beamSlideX;
+
+  // pen gleam: brass pulses a few times
+  const gleamWave = Math.max(0, Math.sin(t * 1.1));
+  brassMaterial.emissiveIntensity = 0.5 * Math.pow(gleamWave, 8);
+
+  // fade in at the start and out at the end
+  const fadeAmount = Math.max(1 - t / 0.8, (t - (VIDEO_DURATION_SECONDS - 0.8)) / 0.8, 0);
+  gradePass.uniforms.uFade.value = Math.min(fadeAmount, 1);
+  gradePass.uniforms.uTime.value = t;
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

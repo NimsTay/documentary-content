@@ -1,4 +1,4 @@
-# Makes one Krea Seedream 5 Lite 4K image per scene in the narrative file and saves them in images/
+# Makes one Krea Seedream 5.5 image per scene in the narrative file and saves them in images/
 # TO RUN (from the documentary-content folder): python src/image_generator.py <doc_name> <narrative_path>
 # Add --orientation vertical for the 9:16 mobile version: its input and output files all end with "-mobile" (scene_1-mobile.png, narrative-mobile.md)
 import os
@@ -12,7 +12,7 @@ from orientation_settings import is_vertical, file_suffix, orientation_folder
 load_dotenv()
 krea_api_key = os.environ["KREA_KEY"]
 
-generate_url = "https://api.krea.ai/generate/image/bytedance/seedream-5-lite"
+generate_url = "https://api.krea.ai/generate/image/bytedance/seedream-5-5"
 jobs_url = "https://api.krea.ai/jobs/"
 auth_headers = {"Authorization": f"Bearer {krea_api_key}"}
 
@@ -24,8 +24,19 @@ narrative_path = sys.argv[2]
 images_folder = os.path.join(project_folder, "images", doc_name, orientation_folder)
 os.makedirs(images_folder, exist_ok=True)
 
-# 4K image size, turned on its side for vertical videos
-image_width, image_height = (2160, 3840) if is_vertical else (3840, 2160)
+# 1440p image size (Seedream 5.5 allows about 4.2 million pixels at most), turned on its side for vertical videos
+image_width, image_height = (1440, 2560) if is_vertical else (2560, 1440)
+
+# Style text sent to Krea for vertical images, the scene's visual prompt goes between the start and the end
+vertical_style_start = """illustration in an original mid-century modern style with a subtle Bauhaus sense of balance: smooth, elegant, flowing shapes, graceful curved silhouettes, soft airbrushed gradients, fine grain, matte gouache finish. Refined and airy, like a 1950s travel poster or a vintage airline advertisment background. Characters are drawn as cohesive, natural figures with fluid anatomy and simplified detail. Geometry appears mainly in the sun, architecture and composition.
+
+Pastel palette: dusty pink, peach, butter yellow, burnt orange, fuschia, mcm colors, powder blue, sage mint, soft lavender, warm cream, with soft plum for silhouettes. add your own picked contrasty colors as well
+
+scene: """
+vertical_style_end = """
+
+No stacked or blocky shapes, no hard-edged cutouts, no rough textures, no heavy outlines, no comic book style, no photorealism, no 3D, no visible faces, no text, no letters, no logos, no wires or ropes, no crowds. rich contrast with halftone dot patterns and ink blots and cross hatching. deep rich contrasty colors. make visually appealing. use vintage aircraft and airline posters as refernce
+"""
 
 # Split the storyboard into one block of text per scene
 storyboard_text = open(narrative_path).read()
@@ -38,7 +49,12 @@ def generate_krea_image(scene_block):
     # The "* " bullet is optional because pasted storyboards sometimes lose it
     script_text = re.search(r"(?mi)^(?:[*-] )?script: (.+)", scene_block).group(1)
     image_prompt_text = re.search(r"(?mi)^(?:[*-] )?visual prompt: (.+)", scene_block).group(1)
+    # Horizontal keeps the original prompt format
     prompt = "Script: " + script_text + "\nVisual prompt: " + image_prompt_text + "\n"
+
+    # Vertical uses the mid-century modern airline poster style, with the visual prompt as the scene
+    if is_vertical:
+        prompt = vertical_style_start + image_prompt_text + vertical_style_end
 
     request_body = {
         "prompt": prompt,

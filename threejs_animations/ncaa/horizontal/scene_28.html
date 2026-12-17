@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Dim hall with lit table</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: absolute; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Timing ----------
+// The animation lasts 9.6 s. The camera keyframes were written for 13 s,
+// so the clock is stretched: storyTime runs 0..13 while t runs 0..9.6.
+const DURATION_SECONDS = 9.6;
+const STORY_SECONDS = 13;
+
+// ---------- Renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0b0e);
+scene.fog = new THREE.FogExp2(0x0a0b0e, 0.025);
+
+// Small environment map only for metal reflections
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// ---------- Camera (50 mm lens = 27 degree vertical FOV) ----------
+const camera = new THREE.PerspectiveCamera(27, 16 / 9, 0.1, 60);
+
+// ---------- Lights ----------
+scene.add(new THREE.AmbientLight(0x0a0b0e, 0.15));
+
+const mainSpot = new THREE.SpotLight(0xfff0d0, 140, 0, 0.45, 0.8, 2);
+mainSpot.position.set(0, 4, 0.5);
+mainSpot.target.position.set(0, 0.75, 0.2);
+mainSpot.castShadow = true;
+mainSpot.shadow.mapSize.set(2048, 2048);
+mainSpot.shadow.bias = -0.0005;
+scene.add(mainSpot, mainSpot.target);
+
+// Faint warm light for the outer helmets
+const backFill = new THREE.PointLight(0xffc27a, 3, 0, 2);
+backFill.position.set(0, 1, -3);
+scene.add(backFill);
+
+// Small light that slides 0.02 m per second to move the gloss highlights
+const glossSlideLight = new THREE.PointLight(0xfff0d0, 0.4, 3, 2);
+glossSlideLight.position.set(-0.1, 1.2, 0.8);
+scene.add(glossSlideLight);
+
+// ---------- Floor and back wall ----------
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(40, 40),
+  new THREE.MeshStandardMaterial({ color: 0x0e0f12, roughness: 0.35 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const backWall = new THREE.Mesh(
+  new THREE.PlaneGeometry(40, 12),
+  new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.8 })
+);
+backWall.position.set(0, 6, -6);
+scene.add(backWall);
+
+// ---------- Table ----------
+const walnutMaterial = new THREE.MeshStandardMaterial({ color: 0x3a2418, roughness: 0.3, envMapIntensity: 0.3 });
+
+// Round top: 1.6 m diameter, 0.04 m thick, top surface at 0.75 m
+const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 0.04, 96), walnutMaterial);
+tableTop.position.y = 0.73;
+tableTop.castShadow = true;
+tableTop.receiveShadow = true;
+scene.add(tableTop);
+
+// Pedestal made with a lathe profile that has 3 rings (bulges)
+const pedestalProfile = [
+  [0.0, 0.0], [0.34, 0.0], [0.34, 0.03], [0.26, 0.05],   // wide foot
+  [0.12, 0.07], [0.12, 0.12], [0.18, 0.15], [0.12, 0.18], // ring 1
+  [0.09, 0.3], [0.15, 0.34], [0.09, 0.38],                // ring 2
+  [0.09, 0.55], [0.14, 0.59], [0.09, 0.63],               // ring 3
+  [0.09, 0.71], [0.0, 0.71]
+].map(([radius, height]) => new THREE.Vector2(radius, height));
+const pedestal = new THREE.Mesh(new THREE.LatheGeometry(pedestalProfile, 64), walnutMaterial);
+pedestal.castShadow = true;
+pedestal.receiveShadow = true;
+scene.add(pedestal);
+
+// ---------- Helmet ----------
+const helmetShellMaterial = new THREE.MeshStandardMaterial({ color: 0x8a8e96, roughness: 0.3, metalness: 0.2, envMapIntensity: 0.4 });
+const faceGuardMaterial = new THREE.MeshStandardMaterial({ color: 0x2a2a30, roughness: 0.4, metalness: 0.8, envMapIntensity: 0.4 });
+const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x050506, roughness: 0.9 });
+const stripeMaterial = new THREE.MeshStandardMaterial({ color: 0x1c1d22, roughness: 0.3, metalness: 0.2 });
+
+const HELMET_RADIUS = 0.15;       // 0.3 m wide
+const HELMET_BASE_CUT = 0.09;     // bottom of the shell is flattened here
+const HELMET_LENGTH_SCALE = 1.15; // shell is longer front to back
+
+// Shell: high-segment sphere, stretched front to back, with the bottom cut flat and lifted so y=0 is its base
+const shellGeometry = new THREE.SphereGeometry(HELMET_RADIUS, 128, 96);
+const shellPositions = shellGeometry.attributes.position;
+for (let i = 0; i < shellPositions.count; i++) {
+  const x = shellPositions.getX(i);
+  const y = Math.max(shellPositions.getY(i), -HELMET_BASE_CUT);
+  const z = shellPositions.getZ(i) * HELMET_LENGTH_SCALE;
+  shellPositions.setXYZ(i, x, y + HELMET_BASE_CUT, z);
+}
+shellGeometry.computeVertexNormals();
+
+// Helper: a thin tube following a list of points
+function makeTube(points, radius, material) {
+  const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(...p)));
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, radius, 8, false), material);
+  tube.castShadow = true;
+  return tube;
+}
+
+function createHelmet() {
+  const helmet = new THREE.Group();
+
+  const shell = new THREE.Mesh(shellGeometry, helmetShellMaterial);
+  shell.castShadow = true;
+  shell.receiveShadow = true;
+  helmet.add(shell);
+
+  // Face guard: 3 horizontal bars and 1 vertical bar, each 0.01 m thick
+  const barRadius = 0.005;
+  for (const barHeight of [0.03, 0.065, 0.1]) {
+    const barPoints = [];
+    for (let step = 0; step <= 8; step++) {
+      const x = -0.12 + (0.24 * step) / 8;
+      const z = 0.12 + 0.07 * (1 - (x / 0.12) ** 2);
+      barPoints.push([x, barHeight, z]);
+    }
+    helmet.add(makeTube(barPoints, barRadius, faceGuardMaterial));
+  }
+  helmet.add(makeTube([[0, 0.0, 0.17], [0, 0.04, 0.19], [0, 0.08, 0.19], [0, 0.11, 0.17]], barRadius, faceGuardMaterial));
+
+  // Ear holes: small black discs on both sides
+  for (const side of [-1, 1]) {
+    const earHole = new THREE.Mesh(new THREE.CircleGeometry(0.025, 24), darkMaterial);
+    earHole.position.set(side * (HELMET_RADIUS + 0.001), 0.1, 0);
+    earHole.rotation.y = side * Math.PI / 2;
+    helmet.add(earHole);
+  }
+
+  // Chin strap under the face guard
+  helmet.add(makeTube([[-0.125, 0.07, 0.04], [-0.08, 0.01, 0.12], [0, 0.0, 0.16], [0.08, 0.01, 0.12], [0.125, 0.07, 0.04]], 0.007, stripeMaterial));
+
+  // Center stripe from front to back over the top of the shell
+  const stripePoints = [];
+  for (let step = 0; step <= 16; step++) {
+    const angle = -1.35 + (2.7 * step) / 16 + Math.PI / 2 - Math.PI / 2;
+    const stripeRadius = HELMET_RADIUS * 1.012;
+    stripePoints.push([0, HELMET_BASE_CUT + stripeRadius * Math.sin(angle + 0.2), stripeRadius * HELMET_LENGTH_SCALE * Math.cos(angle + 0.2)]);
+  }
+  helmet.add(makeTube(stripePoints, 0.009, stripeMaterial));
+
+  return helmet;
+}
+
+// Four helmets on the table, all facing +Z
+for (const x of [-0.5, -0.17, 0.17, 0.5]) {
+  const tableHelmet = createHelmet();
+  tableHelmet.position.set(x, 0.77, 0.3);
+  scene.add(tableHelmet);
+}
+
+// Six helmets on a half circle on the floor behind the table, each facing the table
+for (let i = 0; i < 6; i++) {
+  const angle = THREE.MathUtils.degToRad(20 + (140 * i) / 5);
+  const x = 2.2 * Math.cos(angle);
+  const z = -2.2 * Math.sin(angle);
+  const floorHelmet = createHelmet();
+  floorHelmet.position.set(x, 0, z);
+  floorHelmet.rotation.y = Math.atan2(-x, -z); // turn the +Z face toward the origin
+  scene.add(floorHelmet);
+}
+
+// ---------- Dust motes (instanced billboard quads) ----------
+const MOTE_COUNT = 260;
+const dustUniforms = { uTime: { value: 0 }, uFogColor: { value: new THREE.Color(0x0a0b0e) }, uFogDensity: { value: 0.025 } };
+const dustMaterial = new THREE.ShaderMaterial({
+  uniforms: dustUniforms,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 aStart;
+    attribute float aSize;
+    uniform float uTime;
+    varying vec2 vUv;
+    varying float vFog;
+    varying float vNear;
+    void main() {
+      vUv = uv;
+      // slow drift: 0.03 m per second, each mote has its own direction
+      vec3 drift = normalize(vec3(sin(aStart.x * 7.0), 0.6 + 0.4 * sin(aStart.y * 5.0), cos(aStart.z * 9.0))) * 0.03 * uTime;
+      vec4 viewPos = viewMatrix * vec4(aStart + drift, 1.0);
+      // billboard: offset the quad in view space
+      viewPos.xy += position.xy * aSize;
+      vFog = length(viewPos.xyz);
+      vNear = smoothstep(0.4, 1.2, vFog); // fade near the camera
+      gl_Position = projectionMatrix * viewPos;
+    }`,
+  fragmentShader: `
+    uniform vec3 uFogColor;
+    uniform float uFogDensity;
+    varying vec2 vUv;
+    varying float vFog;
+    varying float vNear;
+    void main() {
+      float d = length(vUv - 0.5) * 2.0;
+      float soft = smoothstep(1.0, 0.0, d);
+      float fog = 1.0 - exp(-uFogDensity * uFogDensity * vFog * vFog);
+      vec3 color = mix(vec3(1.0, 0.9, 0.7) * 0.8, uFogColor, fog);
+      gl_FragColor = vec4(color, soft * soft * 0.35 * vNear);
+    }`
+});
+const moteGeometry = new THREE.InstancedBufferGeometry();
+moteGeometry.index = new THREE.PlaneGeometry(1, 1).index;
+moteGeometry.setAttribute('position', new THREE.PlaneGeometry(1, 1).attributes.position);
+moteGeometry.setAttribute('uv', new THREE.PlaneGeometry(1, 1).attributes.uv);
+const moteStarts = new Float32Array(MOTE_COUNT * 3);
+const moteSizes = new Float32Array(MOTE_COUNT);
+for (let i = 0; i < MOTE_COUNT; i++) {
+  // scatter inside the cone of light above the table
+  moteStarts[i * 3] = (Math.random() - 0.5) * 3.0;
+  moteStarts[i * 3 + 1] = 0.3 + Math.random() * 3.2;
+  moteStarts[i * 3 + 2] = (Math.random() - 0.5) * 3.0 + 0.3;
+  moteSizes[i] = 0.006 + Math.random() * 0.008;
+}
+moteGeometry.setAttribute('aStart', new THREE.InstancedBufferAttribute(moteStarts, 3));
+moteGeometry.setAttribute('aSize', new THREE.InstancedBufferAttribute(moteSizes, 1));
+moteGeometry.instanceCount = MOTE_COUNT;
+const dustMotes = new THREE.Mesh(moteGeometry, dustMaterial);
+dustMotes.frustumCulled = false;
+scene.add(dustMotes);
+
+// ---------- Post-processing ----------
+const renderTarget = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+// Depth of field: focus on the table helmets, aperture widens at 9 s
+const bokehPass = new BokehPass(scene, camera, { focus: 3.0, aperture: 0.0004, maxblur: 0.006 });
+composer.addPass(bokehPass);
+
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.35, 0.4, 1.1));
+composer.addPass(new OutputPass());
+
+// Grade pass: vignette, film grain and fade only
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uFade;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      float vignette = smoothstep(0.95, 0.3, length(vUv - 0.5));
+      color *= mix(0.6, 1.0, vignette);
+      color += (hash(vUv * 1000.0 + uTime) - 0.5) * 0.03;
+      color *= 1.0 - uFade;
+      gl_FragColor = vec4(color, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------- Resize to the largest 16:9 box that fits ----------
+function resize() {
+  const width = Math.min(window.innerWidth, window.innerHeight * 16 / 9);
+  const height = width * 9 / 16;
+  renderer.setSize(width, height);
+  composer.setSize(width, height);
+  renderer.domElement.style.left = (window.innerWidth - width) / 2 + 'px';
+  renderer.domElement.style.top = (window.innerHeight - height) / 2 + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- Camera path ----------
+// Positions pass through the start, the 6 s keyframe and the end
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 2.2, 1.6),
+  new THREE.Vector3(1.5, 3.2, 3.0),
+  new THREE.Vector3(3.5, 5.5, 5.5)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 0.8, 0.2),
+  new THREE.Vector3(0, 0.5, -0.5),
+  new THREE.Vector3(0, 0.2, -1)
+]);
+const smoothEase = x => x * x * (3 - 2 * x); // ease in and ease out
+
+// ---------- Master clock ----------
+const clock = new THREE.Clock();
+const lookTarget = new THREE.Vector3();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime() % DURATION_SECONDS;
+  const storyTime = (t / DURATION_SECONDS) * STORY_SECONDS;
+
+  // Camera follows the eased path
+  const pathProgress = smoothEase(storyTime / STORY_SECONDS);
+  camera.position.copy(cameraPositionCurve.getPoint(pathProgress));
+  cameraLookCurve.getPoint(pathProgress, lookTarget);
+  camera.lookAt(lookTarget);
+
+  // Spotlight widens from 0.45 to 0.8 over the final 4 story seconds
+  const widenAmount = smoothEase(THREE.MathUtils.clamp((storyTime - 9) / 4, 0, 1));
+  mainSpot.angle = THREE.MathUtils.lerp(0.45, 0.8, widenAmount);
+
+  // Gloss highlights slide 0.02 m per second
+  glossSlideLight.position.x = -0.1 + 0.02 * t;
+
+  // Depth of field: sharp on the table helmets, then widens at 9 s to reveal the others
+  const distanceToTableHelmets = camera.position.distanceTo(new THREE.Vector3(0, 0.8, 0.3));
+  const revealAmount = smoothEase(THREE.MathUtils.clamp((storyTime - 9) / 2, 0, 1));
+  bokehPass.uniforms.focus.value = THREE.MathUtils.lerp(distanceToTableHelmets, distanceToTableHelmets + 3, revealAmount);
+  bokehPass.uniforms.aperture.value = THREE.MathUtils.lerp(0.0004, 0.00005, revealAmount);
+
+  dustUniforms.uTime.value = t;
+  gradePass.uniforms.uTime.value = t;
+  // short fade in and out so the loop is clean
+  gradePass.uniforms.uFade.value = Math.max(1 - t / 0.4, (t - (DURATION_SECONDS - 0.4)) / 0.4, 0);
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

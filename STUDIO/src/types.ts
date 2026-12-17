@@ -24,11 +24,13 @@ export type Job = {
 export type Scene = {
   sceneNumber: number;
   scriptText: string;
+  threejsPrompt: string;
   imageFile: string | null;
   hasThreejsPrompt: boolean;
   audioFile: string | null;
   clipFile: string | null;
   realPhotoFile: string | null;
+  htmlFile: string | null;
 };
 
 // One of the skills that make a file in the doc folder

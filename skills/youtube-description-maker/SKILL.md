@@ -1,6 +1,6 @@
 ---
 name: youtube-description-maker
-description: Asks for a doc name, reads documentary-content/inputs/<docName>/horizontal/narrative.txt and writes description.txt next to it with a YouTube description written for search, clicks and engagement, ending with the Wikimedia image attributions made from real_images_suggestions.md. Use when the user asks for a YouTube description, video description or description.txt for a documentary.
+description: Asks for a doc name, reads documentary-content/inputs/<docName>/horizontal/narrative.txt and writes description.md next to it with a YouTube description written for search, clicks and engagement, ending with the Wikimedia image attributions made from real_images_suggestions.md. Use when the user asks for a YouTube description, video description or description.md for a documentary.
 ---
 
 # YouTube Description Maker
@@ -20,20 +20,23 @@ python ~/.claude/skills/youtube-description-maker/description_attribution_genera
 ```
 
    It prints the `Image Attribution:` section. Paste its output, unchanged, at the end of the description. If `real_images_suggestions.md` does not exist, or the output lists no images, leave the section out and tell the user.
-6. Write the whole description to `inputs/<docName>/horizontal/description.txt`. If it already exists, ask before replacing it.
+6. Write the whole description to `inputs/<docName>/horizontal/description.md`. If it already exists, ask before replacing it.
 7. Show the user the description and point out anything they should check, like facts or images the script could not read.
 
 ## Output format
 
-The file has three parts in this order: title suggestions, the description, and tags. Only the description part gets pasted into YouTube's description box.
+The file has three parts in this order: title suggestions, the description, and tags. It is a markdown file. Only the description part gets pasted into YouTube's description box, so it sits inside a `text` code block that keeps its line breaks and copies exactly.
 
-```
-===== TITLE SUGGESTIONS =====
+````markdown
+## Title suggestions
+
 1. <Best title> (recommended)
 2. <Alternative title>
 3. <Alternative title>
 
-===== DESCRIPTION =====
+## Description
+
+```text
 <Hook: 1-2 lines>
 
 <Summary: 2-4 short paragraphs>
@@ -53,9 +56,12 @@ Chapters:
 Image Attribution:
 <output of the script>
 
-===== TAGS =====
-<tag 1>, <tag 2>, <tag 3>, ...
 ```
+
+## Tags
+
+<tag 1>, <tag 2>, <tag 3>, ...
+````
 
 ## Rules for title suggestions
 
@@ -72,16 +78,20 @@ Image Attribution:
 - Include common misspellings and alternate names (e.g. "gargarin", "gta vi", "swifties").
 - Lowercase, no # symbols, no tags unrelated to the video.
 
+## Vertical (mobile) tags
+
+For the vertical version only, write the tags as hashtags instead of a comma separated list: each one starts with `#`, has no spaces inside it, and they are separated by a single space (e.g. `#collegefootballhistory #nicksaban #ncaafootball`). The same applies to every hashtag in the description part.
+
 ## Rules for virality
 
 - **Hook first.** Only the first 1-2 lines show before "...more", in search and under the video. Make them a curiosity gap or a surprising fact from the scripts, and put the main search keyword (the person, event or thing) in the first sentence.
 - **Keywords naturally.** Use the main topic name and 3-5 related search phrases people actually type (e.g. "Taylor Swift Eras Tour", "Reputation era", "how Taylor Swift came back"). Work them into normal sentences, never as a keyword list.
 - **Summary teases, doesn't spoil.** Lay out the stakes and the turning points, and end on an open question so people watch to the end.
 - **Engagement question.** Ask one specific, opinion-based question tied to the story (e.g. "Was the 13 year wait worth it?") so people comment. Then ask for video suggestions.
-- **Chapters.** One line per `scene_titles` section (or per natural section if there is no titles.json). The first must be `0:00`. YouTube needs at least 3 chapters, each 10+ seconds long. Get the other times from the subtitle file `videos/<docName>/horizontal/final_video.srt` (inside `documentary-content`):
+- **Chapters.** One line per `scene_titles` section (or per natural section if there is no titles.json). The first must be `0:00`. YouTube needs at least 3 chapters, each 10+ seconds long. Get the other times from the subtitle file `videos/<docName>/horizontal/final_video.en_US.srt` (inside `documentary-content`):
   - For each section, take the first few words of the Script of its first scene and find the subtitle entry that starts with them. Its start time is when that line is spoken.
   - Subtract 4 seconds, because each section opens with a 3.5 second title card before the narration (`SECTION_CARD_SECONDS` in `src/final_video_generator.py`). Write the result as `m:ss`.
-  - If `final_video.srt` does not exist, write `?:??` for every chapter except the first and tell the user to fill them in.
+  - If `final_video.en_US.srt` does not exist, write `?:??` for every chapter except the first and tell the user to fill them in.
   - Tell the user to check two or three of the times by scrubbing the video.
 - **Hashtags.** Exactly 3, the first three show above the video title. Most specific topic first, then a broader one, then `#Documentary`.
 - **Length.** About 150-300 words before Chapters. The description part (not the titles or tags) must stay under YouTube's 5000 character limit; if the attributions push it over, shorten the summary.

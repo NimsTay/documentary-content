@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Trophy Room</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const DURATION = 8.56;       // total loop length in seconds
+const CAMERA_MOVE_END = 8.0; // camera arrives here, then holds
+
+// ---------------------------------------------------------------- renderer
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+const pixelRatio = Math.min(window.devicePixelRatio, 1.6);
+renderer.setPixelRatio(pixelRatio);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a1010);
+scene.fog = new THREE.FogExp2(0x2a1010, 0.03);
+
+// environment map so the metal has something to reflect
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(44, 9 / 16, 0.1, 30);
+
+// ---------------------------------------------------------------- helpers
+// make a canvas and run a draw function on it, return it as a texture
+function makeCanvasTexture(width, height, drawFunction, isColorMap = true) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  drawFunction(canvas.getContext('2d'), width, height);
+  const texture = new THREE.CanvasTexture(canvas);
+  if (isColorMap) texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+// box with beveled edges built from ExtrudeGeometry, final size is width x height x depth
+function makeBeveledBoxGeometry(width, height, depth, bevel) {
+  const halfWidth = width / 2 - bevel;
+  const halfHeight = height / 2 - bevel;
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfWidth, -halfHeight);
+  shape.lineTo(halfWidth, -halfHeight);
+  shape.lineTo(halfWidth, halfHeight);
+  shape.lineTo(-halfWidth, halfHeight);
+  shape.closePath();
+  const extrudeDepth = depth - 2 * bevel;
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: extrudeDepth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2 });
+  geometry.translate(0, 0, -extrudeDepth / 2);
+  return geometry;
+}
+
+function smoothstep(edgeStart, edgeEnd, value) {
+  const x = Math.min(Math.max((value - edgeStart) / (edgeEnd - edgeStart), 0), 1);
+  return x * x * (3 - 2 * x);
+}
+
+function smootherstep(x) {
+  return x * x * x * (x * (x * 6 - 15) + 10);
+}
+
+// soft round glow used by haze and dust sprites
+const softDotTexture = makeCanvasTexture(64, 64, (ctx, w, h) => {
+  const gradient = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, w, h);
+});
+
+// ---------------------------------------------------------------- floor
+const plankTexture = makeCanvasTexture(1024, 1280, (ctx, w, h) => {
+  ctx.fillStyle = '#2e1a10';
+  ctx.fillRect(0, 0, w, h);
+  const plankWidth = 32;
+  for (let x = 0; x < w; x += plankWidth) {
+    // each plank is broken into pieces of random length with its own shade
+    let y = -Math.random() * 300;
+    while (y < h) {
+      const pieceLength = 250 + Math.random() * 300;
+      const shade = Math.floor(Math.random() * 18);
+      ctx.fillStyle = `rgb(${46 + shade},${26 + shade * 0.6},${16 + shade * 0.4})`;
+      ctx.fillRect(x, y, plankWidth, pieceLength);
+      // wood grain lines
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      for (let g = 0; g < 4; g++) {
+        const grainX = x + Math.random() * plankWidth;
+        ctx.beginPath();
+        ctx.moveTo(grainX, y);
+        ctx.lineTo(grainX + Math.random() * 4 - 2, y + pieceLength);
+        ctx.stroke();
+      }
+      // dark joint at the end of the piece
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(x, y + pieceLength - 1, plankWidth, 2);
+      y += pieceLength;
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(x, 0, 1.5, h);
+  }
+});
+const floorMaterial = new THREE.MeshStandardMaterial({ map: plankTexture, color: 0xffffff, roughness: 0.3, metalness: 0 });
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 10), floorMaterial);
+floor.rotation.x = -Math.PI / 2;
+floor.position.set(0, 0, 2); // spans z = -3 to 7
+floor.receiveShadow = true;
+scene.add(floor);
+
+// crimson carpet strip with woven bump map
+const weaveTexture = makeCanvasTexture(128, 128, (ctx, w, h) => {
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, w, h);
+  for (let x = 0; x < w; x += 8) {
+    for (let y = 0; y < h; y += 8) {
+      ctx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#ffffff' : '#303030';
+      ctx.fillRect(x, y, 8, 4);
+      ctx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#303030' : '#ffffff';
+      ctx.fillRect(x, y + 4, 8, 4);
+    }
+  }
+}, false);
+weaveTexture.wrapS = weaveTexture.wrapT = THREE.RepeatWrapping;
+weaveTexture.repeat.set(40, 6);
+const carpet = new THREE.Mesh(new THREE.PlaneGeometry(8, 1.2), new THREE.MeshStandardMaterial({ color: 0x7a1020, roughness: 0.95, bumpMap: weaveTexture, bumpScale: 1.5 }));
+carpet.rotation.x = -Math.PI / 2;
+carpet.position.set(0, 0.005, 4);
+carpet.receiveShadow = true;
+scene.add(carpet);
+
+// ---------------------------------------------------------------- room walls
+const plasterMaterial = new THREE.MeshStandardMaterial({ color: 0x5a0f1a, roughness: 0.8 });
+
+const backWall = new THREE.Mesh(new THREE.PlaneGeometry(8, 4), plasterMaterial);
+backWall.position.set(0, 2, -3);
+backWall.receiveShadow = true;
+scene.add(backWall);
+
+// side walls and ceiling close the room
+const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(10, 4), plasterMaterial);
+leftWall.rotation.y = Math.PI / 2;
+leftWall.position.set(-4, 2, 2);
+scene.add(leftWall);
+const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(10, 4), plasterMaterial);
+rightWall.rotation.y = -Math.PI / 2;
+rightWall.position.set(4, 2, 2);
+scene.add(rightWall);
+const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(8, 10), new THREE.MeshStandardMaterial({ color: 0x2a0a10, roughness: 0.9 }));
+ceiling.rotation.x = Math.PI / 2;
+ceiling.position.set(0, 4, 2);
+scene.add(ceiling);
+
+// crown molding: a small profile extruded along the back wall
+const crownProfile = new THREE.Shape();
+crownProfile.moveTo(0, 0);
+crownProfile.lineTo(0.03, 0);
+crownProfile.lineTo(0.03, 0.03);
+crownProfile.lineTo(0.15, 0.12);
+crownProfile.lineTo(0.15, 0.15);
+crownProfile.lineTo(0, 0.15);
+crownProfile.closePath();
+const crownGeometry = new THREE.ExtrudeGeometry(crownProfile, { depth: 8, bevelEnabled: false });
+const crownMolding = new THREE.Mesh(crownGeometry, new THREE.MeshStandardMaterial({ color: 0x3c0a12, roughness: 0.7 }));
+crownMolding.rotation.y = -Math.PI / 2; // profile pushes out toward +z, extrusion runs along -x
+crownMolding.position.set(4, 3.85, -3);
+scene.add(crownMolding);
+
+// ---------------------------------------------------------------- trophy case
+const mahoganyMaterial = new THREE.MeshStandardMaterial({ color: 0x2a160c, roughness: 0.45 });
+const caseGroup = new THREE.Group();
+scene.add(caseGroup);
+
+// frame pieces: 2 side posts, top bar, bottom bar
+const sidePostGeometry = makeBeveledBoxGeometry(0.1, 2.6, 0.6, 0.04 * 0.5);
+const horizontalBarGeometry = makeBeveledBoxGeometry(2.4, 0.1, 0.6, 0.04 * 0.5);
+const leftPost = new THREE.Mesh(sidePostGeometry, mahoganyMaterial);
+leftPost.position.set(-1.15, 1.3, 0);
+const rightPost = new THREE.Mesh(sidePostGeometry, mahoganyMaterial);
+rightPost.position.set(1.15, 1.3, 0);
+const topBar = new THREE.Mesh(horizontalBarGeometry, mahoganyMaterial);
+topBar.position.set(0, 2.55, 0);
+const bottomBar = new THREE.Mesh(horizontalBarGeometry, mahoganyMaterial);
+bottomBar.position.set(0, 0.05, 0);
+caseGroup.add(leftPost, rightPost, topBar, bottomBar);
+
+// dark crimson velvet back panel so the metal pops
+const casePanel = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 2.5), new THREE.MeshStandardMaterial({ color: 0x3a0c14, roughness: 1 }));
+casePanel.position.set(0, 1.3, -0.28);
+casePanel.receiveShadow = true;
+caseGroup.add(casePanel);
+
+// glass front
+const glassFront = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.2, 2.5),
+  new THREE.MeshPhysicalMaterial({ color: 0xffffff, transmission: 0.95, opacity: 0.15, transparent: true, roughness: 0.04, thickness: 0.02, ior: 1.45 })
+);
+glassFront.position.set(0, 1.3, 0.29);
+caseGroup.add(glassFront);
+
+// glass shelves, each 2.2 x 0.02 x 0.5
+const shelfMaterial = new THREE.MeshPhysicalMaterial({ color: 0xcfeeee, transmission: 0.85, roughness: 0.08, thickness: 0.02 });
+const shelfHeights = [0.4, 1.0, 1.6];
+const shelfMeshes = [];
+for (const shelfHeight of shelfHeights) {
+  const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.02, 0.5), shelfMaterial);
+  shelf.position.set(0, shelfHeight, 0);
+  caseGroup.add(shelf);
+  shelfMeshes.push(shelf);
+}
+// the top shelf at y = 2.2 is split in two so the 0.9 m trophy can pass through the middle
+for (const shelfSide of [-1, 1]) {
+  const topShelfHalf = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.02, 0.5), shelfMaterial);
+  topShelfHalf.position.set(0.7 * shelfSide, 2.2, 0);
+  caseGroup.add(topShelfHalf);
+  shelfMeshes.push(topShelfHalf);
+}
+
+// slow-sliding soft streak that fakes a reflection moving on the glass
+const reflectionStreakTexture = makeCanvasTexture(64, 256, (ctx, w, h) => {
+  const gradient = ctx.createLinearGradient(0, 0, w, 0);
+  gradient.addColorStop(0, 'rgba(255,255,255,0)');
+  gradient.addColorStop(0.5, 'rgba(255,255,255,1)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, w, h);
+});
+const reflectionStreak = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.4, 2.4),
+  new THREE.MeshBasicMaterial({ map: reflectionStreakTexture, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+);
+reflectionStreak.rotation.z = 0.25;
+reflectionStreak.position.set(0, 1.3, 0.31);
+scene.add(reflectionStreak);
+
+// ---------------------------------------------------------------- trophies
+const laceMaterial = new THREE.MeshStandardMaterial({ color: 0xefe6cf, roughness: 0.7, metalness: 0 });
+
+// lathe profile as [radius, height] pairs, both from 0 to 1, scaled per trophy
+const trophyProfile = [[0, 0], [1, 0], [1, 0.06], [0.7, 0.1], [0.25, 0.2], [0.2, 0.3], [0.2, 0.7], [0.5, 0.78], [0.6, 0.85], [0.6, 0.9], [0, 0.9]];
+
+// point on the top surface of the unit football (length 1), used to place laces
+function footballTopPoint(normalizedX, sideOffset) {
+  const taper = 1 - 0.22 * Math.abs(normalizedX);
+  const radius = 0.29 * taper;
+  const normalizedZ = sideOffset / radius;
+  const normalizedY = Math.sqrt(Math.max(0, 1 - normalizedX * normalizedX - normalizedZ * normalizedZ));
+  return new THREE.Vector3(0.5 * normalizedX, radius * normalizedY + 0.003, sideOffset);
+}
+
+// football of length 1: deformed sphere (pointy ends) plus lace tubes
+function makeFootball(metalMaterial) {
+  const football = new THREE.Group();
+  const sphereGeometry = new THREE.SphereGeometry(1, 32, 24);
+  const positions = sphereGeometry.attributes.position;
+  for (let i = 0; i < positions.count; i++) {
+    const taper = 1 - 0.22 * Math.abs(positions.getX(i));
+    positions.setY(i, positions.getY(i) * taper);
+    positions.setZ(i, positions.getZ(i) * taper);
+  }
+  sphereGeometry.computeVertexNormals();
+  const body = new THREE.Mesh(sphereGeometry, metalMaterial);
+  body.scale.set(0.5, 0.29, 0.29);
+  body.castShadow = true;
+  football.add(body);
+
+  // center lace running along the top
+  const seamPoints = [-0.5, -0.25, 0, 0.25, 0.5].map(x => footballTopPoint(x, 0));
+  const seam = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(seamPoints), 16, 0.012, 6), laceMaterial);
+  football.add(seam);
+  // small cross stitches
+  for (const stitchX of [-0.4, -0.2, 0, 0.2, 0.4]) {
+    const stitchPoints = [-0.07, 0, 0.07].map(z => footballTopPoint(stitchX, z));
+    const stitch = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stitchPoints), 6, 0.008, 5), laceMaterial);
+    football.add(stitch);
+  }
+  return football;
+}
+
+// lathe base and stem, football on top
+function makeTrophy(stemHeight, baseRadius, baseHeight, footballLength, color, roughness) {
+  const trophy = new THREE.Group();
+  const metalMaterial = new THREE.MeshStandardMaterial({ color, roughness, metalness: 1 });
+  const lathePoints = trophyProfile.map(([r, y]) => new THREE.Vector2(r * baseRadius, y * stemHeight));
+  const stem = new THREE.Mesh(new THREE.LatheGeometry(lathePoints, 40), metalMaterial);
+  stem.position.y = baseHeight;
+  stem.castShadow = true;
+  trophy.add(stem);
+
+  const football = makeFootball(metalMaterial);
+  football.scale.setScalar(footballLength);
+  football.position.y = baseHeight + stemHeight + 0.35 * 0.58 * footballLength;
+  football.rotation.z = 0.3; // slight tilt so it reads as a football
+  trophy.add(football);
+  trophy.userData.metalMaterial = metalMaterial;
+  return trophy;
+}
+
+// 6 small trophies: silver row on shelf 0.4, gold row on shelf 1.0
+const smallTrophyXPositions = [-0.6, 0, 0.6];
+const smallRows = [{ shelfTop: 0.41, color: 0xc0c0c8 }, { shelfTop: 1.01, color: 0xd4a82a }];
+for (const row of smallRows) {
+  for (const x of smallTrophyXPositions) {
+    const smallTrophy = makeTrophy(0.29, 0.07, 0, 0.12, row.color, 0.2);
+    smallTrophy.position.set(x, row.shelfTop, 0);
+    scene.add(smallTrophy);
+  }
+}
+
+// marble canvas for the big trophy base
+const marbleTexture = makeCanvasTexture(256, 256, (ctx, w, h) => {
+  ctx.fillStyle = '#ece8e0';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = 'rgba(90,90,100,0.35)';
+  for (let i = 0; i < 14; i++) {
+    ctx.beginPath();
+    ctx.moveTo(Math.random() * w, 0);
+    ctx.bezierCurveTo(Math.random() * w, h * 0.3, Math.random() * w, h * 0.6, Math.random() * w, h);
+    ctx.stroke();
+  }
+});
+
+// the largest trophy: 0.9 m tall, marble base 0.35 m wide, blank plaque on the front
+const bigTrophy = makeTrophy(0.66, 0.14, 0.07, 0.35, 0xe0b030, 0.15);
+const marbleBase = new THREE.Mesh(makeBeveledBoxGeometry(0.35, 0.35, 0.07, 0.01), new THREE.MeshStandardMaterial({ map: marbleTexture, roughness: 0.25 }));
+marbleBase.rotation.x = -Math.PI / 2;
+marbleBase.position.y = 0.035;
+marbleBase.castShadow = true;
+bigTrophy.add(marbleBase);
+const blankPlaque = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.04), new THREE.MeshStandardMaterial({ color: 0xb8902a, metalness: 1, roughness: 0.4 }));
+blankPlaque.position.set(0, 0.035, 0.178);
+bigTrophy.add(blankPlaque);
+bigTrophy.position.set(0, 1.62, 0);
+scene.add(bigTrophy);
+const bigTrophyMetal = bigTrophy.userData.metalMaterial;
+bigTrophyMetal.emissive = new THREE.Color(0xe0b030);
+bigTrophyMetal.emissiveIntensity = 0;
+
+// ---------------------------------------------------------------- paintings
+function makePainting(centerX) {
+  const painting = new THREE.Group();
+  // gold frame: outer 0.9 x 1.2 with a hole cut for the canvas
+  const outerShape = new THREE.Shape();
+  outerShape.moveTo(-0.45, -0.6);
+  outerShape.lineTo(0.45, -0.6);
+  outerShape.lineTo(0.45, 0.6);
+  outerShape.lineTo(-0.45, 0.6);
+  outerShape.closePath();
+  const hole = new THREE.Path();
+  hole.moveTo(-0.37, -0.52);
+  hole.lineTo(-0.37, 0.52);
+  hole.lineTo(0.37, 0.52);
+  hole.lineTo(0.37, -0.52);
+  hole.closePath();
+  outerShape.holes.push(hole);
+  const frameGeometry = new THREE.ExtrudeGeometry(outerShape, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 2 });
+  const frame = new THREE.Mesh(frameGeometry, new THREE.MeshStandardMaterial({ color: 0xb8902a, metalness: 0.9, roughness: 0.35 }));
+  painting.add(frame);
+
+  // abstract dark crimson canvas
+  const canvasTexture = makeCanvasTexture(128, 160, (ctx, w, h) => {
+    const gradient = ctx.createLinearGradient(0, 0, w, h);
+    gradient.addColorStop(0, '#2a0710');
+    gradient.addColorStop(0.5, '#5a0f1a');
+    gradient.addColorStop(1, '#1c040a');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, w, h);
+    const glow = ctx.createRadialGradient(w * 0.6, h * 0.4, 0, w * 0.6, h * 0.4, w * 0.7);
+    glow.addColorStop(0, 'rgba(140,30,40,0.5)');
+    glow.addColorStop(1, 'rgba(140,30,40,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+  });
+  const paintingCanvas = new THREE.Mesh(new THREE.PlaneGeometry(0.76, 1.04), new THREE.MeshStandardMaterial({ map: canvasTexture, roughness: 0.9 }));
+  paintingCanvas.position.z = 0.015;
+  painting.add(paintingCanvas);
+
+  painting.position.set(centerX, 1.8, -2.97);
+  return painting;
+}
+scene.add(makePainting(-2.8), makePainting(2.8));
+
+// ---------------------------------------------------------------- lights
+scene.add(new THREE.HemisphereLight(0x5a2a2a, 0x1a0f0a, 0.3));
+
+// turn-on order: lower shelf first, then middle, then the center spot on the top trophy
+const spotPositions = [[-0.8, 3.8, 1.5], [0.8, 3.8, 1.5], [0, 3.8, 1.5]];
+const spotAimPoints = [[-0.3, 0.7, 0.1], [0.3, 1.3, 0.1], [0, 1.65, 0]];
+const spotTurnOnTimes = [0.4, 1.4, 2.4];
+const spotMaxIntensity = 60;
+const spotLights = [];
+for (let i = 0; i < 3; i++) {
+  const spot = new THREE.SpotLight(0xffe2b0, 0, 0, 0.35, 0.6, 2);
+  spot.position.set(...spotPositions[i]);
+  spot.target.position.set(...spotAimPoints[i]);
+  spot.castShadow = true;
+  spot.shadow.mapSize.set(1024, 1024);
+  spot.shadow.radius = 3;
+  spot.shadow.bias = -0.0003;
+  spot.shadow.camera.near = 1;
+  spot.shadow.camera.far = 8;
+  scene.add(spot, spot.target);
+  spotLights.push(spot);
+}
+
+// small moving light that makes glints sweep over the gold at 0.5 Hz
+const glintLight = new THREE.PointLight(0xfff0d0, 0, 0, 2);
+glintLight.position.set(0, 2.0, 0.22);
+scene.add(glintLight);
+
+// ---------------------------------------------------------------- haze and dust
+const hazeSprites = [];
+const dustSprites = [];
+const spriteLightIndexes = [];
+
+// random point inside the cone of a spot light, kept in front of the glass
+function randomPointInBeam(spotIndex, minAlong, maxAlong) {
+  const spotPosition = new THREE.Vector3(...spotPositions[spotIndex]);
+  const aimPoint = new THREE.Vector3(...spotAimPoints[spotIndex]);
+  const along = minAlong + Math.random() * (maxAlong - minAlong);
+  const point = spotPosition.clone().lerp(aimPoint, along);
+  const beamRadius = along * spotPosition.distanceTo(aimPoint) * Math.tan(0.35) * 0.7;
+  point.x += (Math.random() - 0.5) * 2 * beamRadius;
+  point.z += (Math.random() - 0.5) * 2 * beamRadius;
+  point.z = Math.max(point.z, 0.45);
+  return point;
+}
+
+// 80 low-opacity haze sprites
+for (let i = 0; i < 80; i++) {
+  const spotIndex = i % 3;
+  const material = new THREE.SpriteMaterial({ map: softDotTexture, color: 0xffe2b0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  const sprite = new THREE.Sprite(material);
+  sprite.position.copy(randomPointInBeam(spotIndex, 0.15, 0.85));
+  sprite.scale.setScalar(0.6 + Math.random() * 0.4);
+  sprite.userData.spotIndex = spotIndex;
+  sprite.userData.baseOpacity = 0.03;
+  scene.add(sprite);
+  hazeSprites.push(sprite);
+}
+
+// 80 dust motes drifting up at 0.03 m/s
+for (let i = 0; i < 80; i++) {
+  const spotIndex = i % 3;
+  const material = new THREE.SpriteMaterial({ map: softDotTexture, color: 0xfff0d0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  const sprite = new THREE.Sprite(material);
+  sprite.position.copy(randomPointInBeam(spotIndex, 0.1, 0.95));
+  sprite.scale.setScalar(0.012 + Math.random() * 0.012);
+  sprite.userData.spotIndex = spotIndex;
+  sprite.userData.startPosition = sprite.position.clone();
+  sprite.userData.wobblePhase = Math.random() * 6.28;
+  scene.add(sprite);
+  dustSprites.push(sprite);
+}
+
+// ---------------------------------------------------------------- material tuning
+// metals get a bit of reflection, everything else only a faint one so the room stays dark
+scene.traverse(object => {
+  if (!object.material || !object.material.isMeshStandardMaterial) return;
+  object.material.envMapIntensity = object.material.metalness > 0.5 ? 0.35 : 0.08;
+});
+glassFront.material.envMapIntensity = 0.6;
+
+// receive shadows on everything solid, trophies cast them
+scene.traverse(object => {
+  if (object.isMesh && object.material !== glassFront.material) object.receiveShadow = true;
+});
+
+// ---------------------------------------------------------------- camera path
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 1.4, 6.2),
+  new THREE.Vector3(0.15, 1.5, 5.0),
+  new THREE.Vector3(-0.1, 1.65, 4.0),
+  new THREE.Vector3(0, 1.75, 3.2)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 1.4, 0),
+  new THREE.Vector3(0, 1.5, 0),
+  new THREE.Vector3(0, 1.6, 0),
+  new THREE.Vector3(0, 1.65, 0)
+]);
+const focusPoint = new THREE.Vector3(0, 1.65, 0);
+
+// ---------------------------------------------------------------- post processing
+const renderTarget = new THREE.WebGLRenderTarget(1080, 1920, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+// depth of field focused on the center trophy
+const bokehPass = new BokehPass(scene, camera, { focus: 6, aperture: 0.003, maxblur: 0.004 });
+composer.addPass(bokehPass);
+// the depth pass must not see glass, shelves or sprites, so hide them just for that pass
+const hiddenForDepthPass = [glassFront, reflectionStreak, ...shelfMeshes, ...hazeSprites, ...dustSprites];
+const originalBokehRender = bokehPass.render.bind(bokehPass);
+bokehPass.render = (...renderArguments) => {
+  hiddenForDepthPass.forEach(object => { object.visible = false; });
+  originalBokehRender(...renderArguments);
+  hiddenForDepthPass.forEach(object => { object.visible = true; });
+};
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(540, 960), 0, 0.4, 0.85);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// final grade: vignette, film grain, fade in and out
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, fade: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float time; uniform float fade; varying vec2 vUv;
+    float random(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      float distanceFromCenter = distance(vUv, vec2(0.5));
+      color.rgb *= 1.0 - smoothstep(0.35, 0.85, distanceFromCenter) * 0.45;
+      color.rgb += (random(vUv * 1000.0 + time) - 0.5) * 0.03;
+      color.rgb *= fade;
+      gl_FragColor = color;
+    }`
+};
+const gradePass = new ShaderPass(GradeShader);
+composer.addPass(gradePass);
+
+// ---------------------------------------------------------------- sizing: 9:16 canvas centered, black around it
+function resizeToWindow() {
+  const canvasWidth = Math.floor(Math.min(window.innerWidth, window.innerHeight * 9 / 16));
+  const canvasHeight = Math.floor(canvasWidth * 16 / 9);
+  renderer.setSize(canvasWidth, canvasHeight);
+  composer.setPixelRatio(pixelRatio);
+  composer.setSize(canvasWidth, canvasHeight);
+  camera.aspect = 9 / 16;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------------------------------------------------------------- master clock
+const startTimeMs = performance.now();
+const cameraPosition = new THREE.Vector3();
+const cameraLookTarget = new THREE.Vector3();
+
+function renderFrame() {
+  // everything below depends only on t
+  const t = ((performance.now() - startTimeMs) / 1000) % DURATION;
+
+  // camera: one eased curve, tiny sway, no roll
+  const easedProgress = smootherstep(Math.min(t / CAMERA_MOVE_END, 1));
+  cameraPositionCurve.getPoint(easedProgress, cameraPosition);
+  cameraLookCurve.getPoint(easedProgress, cameraLookTarget);
+  cameraPosition.x += Math.sin(t * 0.9) * 0.004;
+  cameraPosition.y += Math.sin(t * 1.3) * 0.003;
+  camera.position.copy(cameraPosition);
+  camera.lookAt(cameraLookTarget);
+  bokehPass.uniforms.focus.value = camera.position.distanceTo(focusPoint);
+
+  // spotlights switch on one after another
+  const spotOnAmounts = spotTurnOnTimes.map(turnOnTime => smoothstep(turnOnTime, turnOnTime + 0.6, t));
+  spotLights.forEach((spot, i) => { spot.intensity = spotMaxIntensity * spotOnAmounts[i]; });
+
+  // glow on the big trophy grows from 0 to 0.8
+  const glowAmount = smoothstep(2.4, 8.0, t);
+  bloomPass.strength = 0.8 * glowAmount;
+  const glintWave = Math.sin(2 * Math.PI * 0.5 * t); // 0.5 Hz glint sweep
+  bigTrophyMetal.emissiveIntensity = 0.25 * glowAmount * (0.7 + 0.3 * glintWave);
+  glintLight.position.x = glintWave * 0.3;
+  glintLight.intensity = 2.5 * spotOnAmounts[2];
+
+  // glass reflection slides slowly
+  reflectionStreak.position.x = Math.sin(t * 0.4) * 0.5;
+  reflectionStreak.material.opacity = 0.07 * spotOnAmounts[0];
+
+  // haze follows each beam
+  hazeSprites.forEach(sprite => {
+    sprite.material.opacity = sprite.userData.baseOpacity * spotOnAmounts[sprite.userData.spotIndex];
+  });
+  // dust drifts up at 0.03 m/s with a small side wobble
+  dustSprites.forEach(sprite => {
+    const start = sprite.userData.startPosition;
+    sprite.position.set(
+      start.x + Math.sin(t * 0.7 + sprite.userData.wobblePhase) * 0.01,
+      start.y + 0.03 * t,
+      start.z + Math.cos(t * 0.5 + sprite.userData.wobblePhase) * 0.01
+    );
+    sprite.material.opacity = 0.55 * spotOnAmounts[sprite.userData.spotIndex];
+  });
+
+  // fade in from black and out at the end of the loop
+  gradePass.uniforms.fade.value = smoothstep(0, 0.5, t) * (1 - smoothstep(DURATION - 0.3, DURATION, t));
+  gradePass.uniforms.time.value = t;
+
+  composer.render();
+}
+renderer.setAnimationLoop(renderFrame);
+</script>
+</body>
+</html>

@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Stone hall at dawn</title>
+<style>
+  /* black page with the 9:16 picture in the middle */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  #picture { position: relative; }
+  canvas { display: block; }
+  /* halftone dots over the whole picture, like the printed look of the scene image */
+  #halftone { position: absolute; inset: 0; background-image: radial-gradient(#000 25%, transparent 30%); background-size: 6px 6px; opacity: 0.12; pointer-events: none; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="picture"><div id="halftone"></div></div>
+<script type="module">
+import * as THREE from 'three';
+
+// Everything is placed using the pixels of the scene image (1440 x 2560), so the first frame lines up with that image
+const DURATION_SECONDS = 10.56;
+const IMAGE_WIDTH = 1440;
+const IMAGE_HEIGHT = 2560;
+const FOCAL_LENGTH_PIXELS = 3072;
+const HORIZON_PIXEL_Y = 1500;
+const FLOOR_Y = -3;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+const picture = document.getElementById('picture');
+picture.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf6d6b0);
+
+// A level camera with a shifted lens so the horizon sits at pixel 1500
+const fullHeight = 2 * Math.max(HORIZON_PIXEL_Y, IMAGE_HEIGHT - HORIZON_PIXEL_Y);
+const fieldOfView = 2 * Math.atan(fullHeight / 2 / FOCAL_LENGTH_PIXELS) * 180 / Math.PI;
+const camera = new THREE.PerspectiveCamera(fieldOfView, IMAGE_WIDTH / fullHeight, 0.1, 400);
+camera.setViewOffset(IMAGE_WIDTH, fullHeight, 0, fullHeight / 2 - HORIZON_PIXEL_Y, IMAGE_WIDTH, IMAGE_HEIGHT);
+
+// Warm morning light from the front plus a soft pink ambient light
+const warmLight = new THREE.DirectionalLight(0xffe0b0, 2);
+warmLight.position.set(2, 4, 3);
+scene.add(warmLight);
+scene.add(new THREE.AmbientLight(0xe0bcd8, 1.4));
+
+// Three flat shade steps give the illustrated look
+const shadeSteps = new THREE.DataTexture(new Uint8Array([100, 175, 255]), 3, 1, THREE.RedFormat);
+shadeSteps.needsUpdate = true;
+
+// ---------- helpers ----------
+
+// World position of an image pixel at a given distance from the camera
+function pixelToWorld(pixelX, pixelY, distance) {
+  return new THREE.Vector3((pixelX - IMAGE_WIDTH / 2) * distance / FOCAL_LENGTH_PIXELS, -(pixelY - HORIZON_PIXEL_Y) * distance / FOCAL_LENGTH_PIXELS, -distance);
+}
+
+// World position of an image pixel that lies on the floor
+function pixelOnFloor(pixelX, pixelY) {
+  const distance = -FLOOR_Y * FOCAL_LENGTH_PIXELS / (pixelY - HORIZON_PIXEL_Y);
+  return pixelToWorld(pixelX, pixelY, distance);
+}
+
+// Every flat shape gets a bigger polygon offset than the one before, so overlapping shapes never flicker
+let flatShapeCount = 0;
+function makeFlatMaterial(color, opacity, additive) {
+  flatShapeCount++;
+  const material = new THREE.MeshBasicMaterial({ color: color, transparent: opacity < 1 || additive, opacity: opacity, depthWrite: opacity === 1 && !additive, side: THREE.DoubleSide });
+  if (additive) material.blending = THREE.AdditiveBlending;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -1;
+  material.polygonOffsetUnits = -4 * flatShapeCount;
+  return material;
+}
+
+// A flat colored shape facing the camera, its corners are image pixels
+function flatShape(pixelPoints, color, distance, opacity = 1, parent = scene, additive = false) {
+  const corners = pixelPoints.map(([pixelX, pixelY]) => pixelToWorld(pixelX, pixelY, distance));
+  const geometry = new THREE.ShapeGeometry(new THREE.Shape(corners.map(corner => new THREE.Vector2(corner.x, corner.y))));
+  const mesh = new THREE.Mesh(geometry, makeFlatMaterial(color, opacity, additive));
+  mesh.position.z = -distance;
+  parent.add(mesh);
+  return mesh;
+}
+function flatBox(left, top, right, bottom, color, distance, opacity = 1, parent = scene, additive = false) {
+  return flatShape([[left, top], [right, top], [right, bottom], [left, bottom]], color, distance, opacity, parent, additive);
+}
+function flatOval(centerX, centerY, radiusX, radiusY, color, distance, opacity = 1, parent = scene) {
+  const points = [];
+  for (let step = 0; step < 40; step++) {
+    const angle = step / 40 * Math.PI * 2;
+    points.push([centerX + Math.cos(angle) * radiusX, centerY + Math.sin(angle) * radiusY]);
+  }
+  return flatShape(points, color, distance, opacity, parent);
+}
+
+// A flat shape lying on the floor, its corners are image pixels
+function floorShape(pixelPoints, color, opacity = 1, additive = false) {
+  const corners = pixelPoints.map(([pixelX, pixelY]) => pixelOnFloor(pixelX, pixelY));
+  const geometry = new THREE.ShapeGeometry(new THREE.Shape(corners.map(corner => new THREE.Vector2(corner.x, -corner.z))));
+  geometry.rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geometry, makeFlatMaterial(color, opacity, additive));
+  mesh.position.y = FLOOR_Y + 0.01;
+  scene.add(mesh);
+  return mesh;
+}
+
+// A shaded 3D part with a dark outline, so every shape is easy to tell apart
+function solidPart(parent, geometry, color, x = 0, y = 0, z = 0, outline = true) {
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshToonMaterial({ color: color, gradientMap: shadeSteps, side: THREE.DoubleSide }));
+  mesh.position.set(x, y, z);
+  if (outline) mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 35), new THREE.LineBasicMaterial({ color: 0x4a2430 })));
+  parent.add(mesh);
+  return mesh;
+}
+
+// A group whose units are image pixels, placed at a distance, with 0,0 at the horizon line and the middle of the picture
+function pixelLayer(distance) {
+  const layer = new THREE.Group();
+  layer.position.set(0, 0, -distance);
+  layer.scale.setScalar(distance / FOCAL_LENGTH_PIXELS);
+  scene.add(layer);
+  return layer;
+}
+
+// A box inside a pixel layer, its corners are image pixels, depth goes toward the camera
+function pixelBox(layer, left, top, right, bottom, depth, color, outline = false) {
+  const geometry = new THREE.BoxGeometry(right - left, bottom - top, depth);
+  return solidPart(layer, geometry, color, (left + right) / 2 - IMAGE_WIDTH / 2, HORIZON_PIXEL_Y - (top + bottom) / 2, depth / 2, outline);
+}
+
+// A flat shape inside a pixel layer, with local pixel coordinates (y up), extruded toward the camera
+function pixelExtrude(layer, localPoints, depth, color, bevel = 0) {
+  const shape = new THREE.Shape(localPoints.map(([x, y]) => new THREE.Vector2(x, y)));
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: depth, bevelEnabled: bevel > 0, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2 });
+  return solidPart(layer, geometry, color);
+}
+
+// Plain pseudo random number between 0 and 1, so the stones always look the same
+function pseudoRandom(seed) {
+  const value = Math.sin(seed * 12.9898) * 43758.5453;
+  return value - Math.floor(value);
+}
+
+// ---------- sky, sun and clouds ----------
+// gradient painted on a canvas: lavender on top, pink, then yellow at the horizon
+const skyCanvas = document.createElement('canvas');
+skyCanvas.width = 8;
+skyCanvas.height = 512;
+const skyContext = skyCanvas.getContext('2d');
+const skyGradient = skyContext.createLinearGradient(0, 0, 0, 512);
+// the plane covers image rows -2500 to 3500
+for (const [pixelY, color] of [[-2500, '#aeb8d8'], [0, '#c9c9e2'], [700, '#d8cfe4'], [1000, '#f6c9bb'], [1250, '#ffdca2'], [1500, '#fff0b8'], [3500, '#fff0c8']]) {
+  skyGradient.addColorStop((pixelY + 2500) / 6000, color);
+}
+skyContext.fillStyle = skyGradient;
+skyContext.fillRect(0, 0, 8, 512);
+const skyTexture = new THREE.CanvasTexture(skyCanvas);
+skyTexture.colorSpace = THREE.SRGBColorSpace;
+const skyCorners = [[-1500, -2500], [2940, -2500], [2940, 3500], [-1500, 3500]].map(([pixelX, pixelY]) => pixelToWorld(pixelX, pixelY, 190));
+const skyGeometry = new THREE.PlaneGeometry(skyCorners[1].x - skyCorners[0].x, skyCorners[0].y - skyCorners[3].y);
+const skyMesh = new THREE.Mesh(skyGeometry, new THREE.MeshBasicMaterial({ map: skyTexture, depthWrite: false }));
+skyMesh.position.set((skyCorners[0].x + skyCorners[1].x) / 2, (skyCorners[0].y + skyCorners[3].y) / 2, -190);
+scene.add(skyMesh);
+
+// soft round dot, used for the sun glow and the dust
+const dotCanvas = document.createElement('canvas');
+dotCanvas.width = 64;
+dotCanvas.height = 64;
+const dotContext = dotCanvas.getContext('2d');
+const dotGradient = dotContext.createRadialGradient(32, 32, 0, 32, 32, 32);
+dotGradient.addColorStop(0, 'rgba(255,255,255,1)');
+dotGradient.addColorStop(1, 'rgba(255,255,255,0)');
+dotContext.fillStyle = dotGradient;
+dotContext.fillRect(0, 0, 64, 64);
+const dotTexture = new THREE.CanvasTexture(dotContext.canvas);
+
+// sun with a glow
+const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture, color: 0xffd98a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.8 }));
+sunGlow.position.copy(pixelToWorld(930, 1170, 180));
+sunGlow.scale.setScalar(110);
+scene.add(sunGlow);
+flatOval(930, 1170, 62, 62, 0xfff1b8, 180);
+flatBox(780, 1196, 1100, 1230, 0xffe8a8, 179.9);
+
+// long pink clouds
+flatOval(480, 1340, 200, 16, 0xf0b8c0, 170, 0.6);
+flatOval(1130, 1000, 260, 14, 0xf3c0b8, 170, 0.5);
+flatOval(900, 1050, 200, 10, 0xffdca0, 169.9, 0.6);
+
+// ---------- mountains, hills and trees far away ----------
+flatShape([[-1800, 1800], [-1800, 1400], [300, 1300], [520, 1148], [700, 1230], [860, 1300], [1000, 1800]], 0x9aa8c6, 160);
+flatShape([[-1800, 1800], [-1800, 1400], [420, 1312], [560, 1295], [800, 1380], [1000, 1470], [1000, 1800]], 0xa27eb0, 140);
+flatShape([[800, 1800], [820, 1330], [1000, 1250], [1130, 1205], [1240, 1180], [1440, 1215], [2800, 1300], [2800, 1800]], 0xe58a9c, 120);
+flatShape([[820, 1250], [1000, 1250], [1050, 1300], [820, 1330]], 0xf0a0a8, 119.9, 0.6);
+flatShape([[-1800, 1900], [-1800, 1560], [420, 1500], [520, 1470], [700, 1560], [1000, 1560], [1000, 1900]], 0x96b08e, 100);
+flatShape([[800, 1900], [820, 1570], [1000, 1530], [1440, 1480], [2800, 1500], [2800, 1900]], 0x7e9a8a, 100);
+// ground behind the floor
+flatBox(-1800, 1560, 2800, 2000, 0xdcb8a0, 70);
+// trees: cypress, round and umbrella shapes, flat dark green
+flatOval(1105, 1470, 32, 155, 0x1c3a3c, 80);
+flatOval(1020, 1440, 14, 60, 0x24443f, 80);
+flatBox(1085, 1500, 1110, 1620, 0x2e2a2c, 79.9);
+flatOval(1000, 1590, 62, 52, 0x2a4a40, 79.8);
+flatOval(930, 1530, 80, 26, 0x4a6a50, 79.7);
+flatBox(920, 1540, 934, 1600, 0x3a2a2a, 79.6);
+flatOval(1390, 1490, 110, 95, 0x2f4a40, 79.5);
+flatOval(1250, 1620, 80, 40, 0x3a5a48, 79.4);
+
+// ---------- mist layers that drift sideways ----------
+const mistLayers = new THREE.Group();
+scene.add(mistLayers);
+flatBox(-1800, 1500, 2800, 1700, 0xffe6c8, 90, 0.4, mistLayers);
+flatBox(-1800, 1620, 2800, 1860, 0xffdcb8, 60, 0.35, mistLayers);
+flatBox(-1800, 1700, 2800, 1900, 0xffe8cc, 45, 0.3, mistLayers);
+
+// ---------- back arch, wall and small columns (all at about 32 away) ----------
+const backLayer = pixelLayer(32);
+// brick wall on the left, each brick a little box with a gap around it
+const brickColors = [0xd8956c, 0xb35f4f, 0xe0a87c, 0xc67a5a, 0xa85a5a];
+for (let rowTop = 800; rowTop < 1800; rowTop += 90) {
+  let brickLeft = -700;
+  let brickNumber = 0;
+  while (brickLeft < 425) {
+    const brickWidth = 90 + pseudoRandom(rowTop + brickNumber) * 80;
+    const brickRight = Math.min(brickLeft + brickWidth, 425);
+    const wallTop = brickLeft < 90 ? Math.min(rowTop, 650) : rowTop;
+    const colorPick = Math.floor(pseudoRandom(rowTop * 3 + brickNumber * 7) * brickColors.length);
+    pixelBox(backLayer, brickLeft + 3, rowTop + 3, brickRight - 3, Math.min(rowTop + 87, 1810), 160, brickColors[colorPick]);
+    brickLeft = brickRight;
+    brickNumber++;
+  }
+}
+// two tall blocks stepping up on the left
+pixelBox(backLayer, -700, 600, 90, 800, 160, 0xc67a5a, true);
+// half circle of arch stones, each one a bent wedge with a bevel
+const archStoneColors = [0xd9744f, 0xc0497a, 0xe3a070, 0x9a3a6a, 0xe58a5a];
+const wedgeCount = 13;
+for (let wedge = 0; wedge < wedgeCount; wedge++) {
+  const angleStart = Math.PI - wedge * Math.PI / wedgeCount;
+  const angleEnd = angleStart - Math.PI / wedgeCount + 0.015;
+  const wedgePoints = [];
+  for (const angle of [angleStart, angleEnd]) wedgePoints.push([-150 + Math.cos(angle) * 250, 430 + Math.sin(angle) * 250]);
+  for (const angle of [angleEnd, angleStart]) wedgePoints.push([-150 + Math.cos(angle) * 150, 430 + Math.sin(angle) * 150]);
+  pixelExtrude(backLayer, wedgePoints, 160, archStoneColors[wedge % archStoneColors.length], 2);
+}
+// two slim columns on the right side of the opening, with bases and capitals
+for (const [columnCenter, columnRadius] of [[700, 34], [785, 40]]) {
+  const columnLocalX = columnCenter - IMAGE_WIDTH / 2;
+  const columnHeight = 700;
+  solidPart(backLayer, new THREE.CylinderGeometry(columnRadius, columnRadius + 3, columnHeight, 24), 0xe8b078, columnLocalX, HORIZON_PIXEL_Y - 1790 + columnHeight / 2, 80);
+  pixelBox(backLayer, columnCenter - columnRadius - 12, 1060, columnCenter + columnRadius + 12, 1100, 120, 0xd99a68, true);
+  pixelBox(backLayer, columnCenter - columnRadius - 14, 1770, columnCenter + columnRadius + 14, 1815, 120, 0xd99a68, true);
+}
+// right low wall with a small dark doorway
+const lowWallLayer = pixelLayer(31);
+pixelBox(lowWallLayer, 830, 1670, 1500, 1810, 140, 0xc9704f, true);
+pixelBox(lowWallLayer, 830, 1665, 1500, 1695, 150, 0xe08a5e, true);
+pixelBox(lowWallLayer, 940, 1730, 1010, 1810, 40, 0x4a2430);
+pixelBox(lowWallLayer, 1040, 1690, 1500, 1810, 150, 0xd0786a);
+
+// ---------- floor ----------
+// dark mortar under the tiles
+const mortar = new THREE.Mesh(new THREE.PlaneGeometry(40, 50), new THREE.MeshBasicMaterial({ color: 0xb9826e }));
+mortar.rotation.x = -Math.PI / 2;
+mortar.position.set(0, FLOOR_Y - 0.29, -7);
+scene.add(mortar);
+// tiles in cream, peach, pink and tan
+const tileColors = [0xf0cfa8, 0xe8b090, 0xdd9a8a, 0xeccaa0];
+for (let tileRow = 0; tileRow < 26; tileRow++) {
+  for (let tileColumn = 0; tileColumn < 15; tileColumn++) {
+    const tileColor = tileColors[Math.floor(pseudoRandom(tileRow * 17 + tileColumn) * 4)];
+    solidPart(scene, new THREE.BoxGeometry(2.34, 0.3, 1.34), tileColor, -18 + tileColumn * 2.4 + 1.2, FLOOR_Y - 0.15, 4 - tileRow * 1.4, false);
+  }
+}
+// broken tile near the bottom, a gap shape below and 4 chipped shards on top
+floorShape([[490, 2180], [840, 2180], [850, 2350], [480, 2350]], 0x8a3a3a);
+const shardOutlines = [
+  [[520, 2190], [640, 2162], [700, 2230], [610, 2290]],
+  [[648, 2162], [820, 2190], [830, 2250], [708, 2230]],
+  [[618, 2296], [706, 2236], [830, 2256], [838, 2335], [658, 2342]],
+  [[505, 2205], [602, 2292], [645, 2340], [496, 2338]]
+];
+const shardColors = [0xeab498, 0xf0c8a0, 0xe0a488, 0xe8b894];
+shardOutlines.forEach((shardPixels, shardNumber) => {
+  const corners = shardPixels.map(([pixelX, pixelY]) => pixelOnFloor(pixelX, pixelY));
+  const shardShape = new THREE.Shape(corners.map(corner => new THREE.Vector2(corner.x, -corner.z)));
+  const shardGeometry = new THREE.ExtrudeGeometry(shardShape, { depth: 0.06, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 1 });
+  shardGeometry.rotateX(-Math.PI / 2);
+  const shard = solidPart(scene, shardGeometry, shardColors[shardNumber], 0, FLOOR_Y + 0.005 + shardNumber * 0.004, 0);
+  shard.rotation.z = (shardNumber - 1.5) * 0.004;
+});
+
+// painted shadows on the floor: dark bands by the pillars and a long shadow from the figure
+floorShape([[-300, 2090], [330, 2090], [300, 2200], [-300, 2200]], 0x6a3a6a, 0.55);
+floorShape([[1180, 2090], [1740, 2090], [1740, 2200], [1210, 2200]], 0x6a3a6a, 0.55);
+floorShape([[540, 1800], [575, 1800], [640, 2020], [430, 2060]], 0x8a4a5a, 0.45);
+// golden light lying on the floor, brighter as the light rises
+const floorBeams = [
+  floorShape([[420, 1812], [740, 1812], [930, 2060], [250, 2080]], 0xffc24a, 0.35, true),
+  floorShape([[480, 1812], [680, 1812], [780, 1980], [380, 1990]], 0xffe49a, 0.3, true)
+];
+
+// ---------- big front arch wall with the pillars ----------
+const archWallLayer = pixelLayer(18.8);
+// local pixel units: x from the middle of the picture, y up from the horizon line (image row 520 is local 980)
+// one outline for the wall: flat bottom edges, with an egg shaped opening cut into it
+const openingCenterY = 1070;
+const wallOutline = [[-2100, 980], [-400, 980], [-400, openingCenterY]];
+for (let step = 1; step < 40; step++) {
+  const angle = Math.PI - step / 40 * Math.PI;
+  wallOutline.push([Math.cos(angle) * 400, openingCenterY + Math.sin(angle) * 430]);
+}
+wallOutline.push([400, openingCenterY], [400, 980], [2100, 980], [2100, 3100], [-2100, 3100]);
+pixelExtrude(archWallLayer, wallOutline, 160, 0xb06f66, 2);
+// lighter stone band that follows the opening
+const bandOutline = [];
+for (let step = 0; step <= 40; step++) {
+  const angle = Math.PI - step / 40 * Math.PI;
+  bandOutline.push([Math.cos(angle) * 470, openingCenterY + Math.sin(angle) * 500]);
+}
+for (let step = 40; step >= 0; step--) {
+  const angle = Math.PI - step / 40 * Math.PI;
+  bandOutline.push([Math.cos(angle) * 400, openingCenterY + Math.sin(angle) * 430]);
+}
+pixelExtrude(archWallLayer, bandOutline, 185, 0xe8b58a, 2);
+
+// ---------- the two big pillars ----------
+// built in image pixels, with 0,0 at the middle of the base; the cracked one gets a glowing gold crack
+const pillarCrackGlow = [];
+function makePillar(pillarPixelX, hasCrack) {
+  const basePosition = pixelOnFloor(pillarPixelX, 2040);
+  const pillar = new THREE.Group();
+  pillar.position.copy(basePosition);
+  pillar.scale.setScalar(-basePosition.z / FOCAL_LENGTH_PIXELS);
+  scene.add(pillar);
+  // square base block, shaft with a bulged base, neck ring and flared capital as one lathe, then the flat top slab
+  solidPart(pillar, new THREE.BoxGeometry(270, 45, 270), 0xc99274, 0, 22, 0);
+  const pillarProfile = [[100, 45], [104, 58], [98, 72], [84, 85], [80, 100], [78, 400], [76, 900], [73, 1300], [72, 1380], [82, 1388], [88, 1405], [82, 1422], [72, 1430], [80, 1445], [100, 1480], [125, 1530], [140, 1560]];
+  solidPart(pillar, new THREE.LatheGeometry(pillarProfile.map(([radius, height]) => new THREE.Vector2(radius, height)), 40), 0xd8a07e);
+  solidPart(pillar, new THREE.BoxGeometry(270, 70, 270), 0xe0aa84, 0, 1595, 0);
+  if (hasCrack) {
+    // a thin crack lying on the front of the shaft, a dark line with a gold glow on top
+    const crackPoints = [[25, 740], [10, 720], [30, 700], [0, 680], [-10, 650]].map(([x, y]) => new THREE.Vector3(x, y, Math.sqrt(78 * 78 - x * x) + 1.5));
+    const crackCurve = new THREE.CatmullRomCurve3(crackPoints);
+    solidPart(pillar, new THREE.TubeGeometry(crackCurve, 20, 2.2, 5), 0x3a1e28, 0, 0, 0, false);
+    const crackGlow = solidPart(pillar, new THREE.TubeGeometry(crackCurve, 20, 1.2, 5), 0xffc24a, 0, 0, 1, false);
+    crackGlow.material = new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    pillarCrackGlow.push(crackGlow);
+  }
+  return pillar;
+}
+makePillar(215, true);
+makePillar(1235, false);
+
+// ---------- the figure, seen from behind, hands in the coat pockets ----------
+const coatColor = 0x4b2438;
+const trouserColor = 0x2b1a28;
+const skinColor = 0xb98a72;
+const hairColor = 0x1b1216;
+const bootColor = 0x1a1016;
+const figureBase = pixelOnFloor(550, 1800);
+const figure = new THREE.Group();
+figure.position.copy(figureBase);
+figure.scale.setScalar(-figureBase.z / FOCAL_LENGTH_PIXELS);
+scene.add(figure);
+
+// boots with a sole and a heel, toes point away from the camera (-z)
+for (const side of [-1, 1]) {
+  solidPart(figure, new THREE.BoxGeometry(17, 12, 30), bootColor, side * 10, 8, -3);
+  solidPart(figure, new THREE.BoxGeometry(19, 4, 33), 0x0c0709, side * 10, 2, -3);
+  solidPart(figure, new THREE.BoxGeometry(17, 5, 9), 0x0c0709, side * 10, 2, 10);
+}
+// legs: tapered lathes from ankle to thigh, the left leg takes the weight and the right knee is soft
+const legProfile = [[6.5, 12], [7.5, 28], [9, 45], [11, 62], [13, 82], [14, 125]].map(([radius, height]) => new THREE.Vector2(radius, height));
+const leftLeg = solidPart(figure, new THREE.LatheGeometry(legProfile, 20), trouserColor, -10, 0, 0, false);
+const rightLeg = solidPart(figure, new THREE.LatheGeometry(legProfile, 20), trouserColor, 10, 0, 0, false);
+rightLeg.rotation.x = -0.05;
+rightLeg.position.z = -2;
+
+// everything above the hips moves together for the weight shift and the breathing
+const upperBody = new THREE.Group();
+figure.add(upperBody);
+// long coat: one lathe from hem to collar, wider than deep
+const coatProfile = [[23, 55], [22, 70], [19.5, 100], [17.5, 130], [18, 150], [21, 172], [23, 190], [19, 200], [12, 206]].map(([radius, height]) => new THREE.Vector2(radius, height));
+const coat = solidPart(upperBody, new THREE.LatheGeometry(coatProfile, 40), coatColor, 0, 0, 0, false);
+coat.scale.set(1.35, 1, 0.78);
+// back seam, belt and a standing collar
+solidPart(upperBody, new THREE.BoxGeometry(1.2, 100, 2), 0x2a1220, 0, 110, 15.5, false);
+const belt = solidPart(upperBody, new THREE.TorusGeometry(17.9, 1.8, 8, 40), 0x2a1620, 0, 128, 0, false);
+belt.rotation.x = Math.PI / 2;
+belt.scale.set(1.35, 0.78, 1);
+const collar = solidPart(upperBody, new THREE.CylinderGeometry(10, 12, 9, 24, 1, true), coatColor, 0, 208, 0, false);
+collar.scale.z = 0.85;
+// arms: shoulder, upper arm, elbow, forearm into the pocket, with a fold ring at the elbow and a cuff at the hip
+for (const side of [-1, 1]) {
+  solidPart(upperBody, new THREE.SphereGeometry(9, 16, 12), coatColor, side * 29, 193, 0, false);
+  solidPart(upperBody, new THREE.CylinderGeometry(7.5, 6.5, 36, 16), coatColor, side * 30, 175, 0, false);
+  solidPart(upperBody, new THREE.SphereGeometry(6.6, 14, 10), coatColor, side * 30.5, 157, 0, false);
+  const forearm = solidPart(upperBody, new THREE.CylinderGeometry(6.3, 5.2, 36, 16), coatColor, side * 28, 140, -2, false);
+  forearm.rotation.z = side * 0.1;
+  const elbowFold = solidPart(upperBody, new THREE.TorusGeometry(6.8, 0.8, 6, 16), 0x2e1624, side * 30.5, 157, 0, false);
+  elbowFold.rotation.x = Math.PI / 2;
+  const cuff = solidPart(upperBody, new THREE.TorusGeometry(5.4, 1, 6, 16), 0x2e1624, side * 26, 123, -4, false);
+  cuff.rotation.x = Math.PI / 2;
+}
+// neck, head with ears, and short hair shaped like a cap
+solidPart(upperBody, new THREE.CylinderGeometry(6, 7, 14, 16), skinColor, 0, 210, 0, false);
+const head = new THREE.Group();
+head.position.set(0, 230, 0);
+upperBody.add(head);
+solidPart(head, new THREE.SphereGeometry(14.5, 24, 18), skinColor, 0, 0, 0, false).scale.set(0.9, 1.1, 1);
+for (const side of [-1, 1]) solidPart(head, new THREE.SphereGeometry(3.2, 10, 8), skinColor, side * 13, -1, 0, false).scale.set(0.5, 1, 0.8);
+solidPart(head, new THREE.SphereGeometry(15.6, 24, 18, 0, Math.PI * 2, 0, 1.95), hairColor, 0, 1.5, 2, false).scale.set(0.93, 1.1, 1.05);
+// soft dark patch under the feet
+flatOvalOnFloor();
+function flatOvalOnFloor() {
+  const patch = new THREE.Mesh(new THREE.CircleGeometry(13, 24), makeFlatMaterial(0x6a3a4a, 0.5, false));
+  patch.rotation.x = -Math.PI / 2;
+  patch.scale.set(1, 0.6, 1);
+  patch.position.y = 0.3;
+  figure.add(patch);
+}
+
+// ---------- dust specks floating in the light ----------
+const dustPositions = [];
+for (let speck = 0; speck < 250; speck++) {
+  dustPositions.push((Math.random() - 0.5) * 12, FLOOR_Y + Math.random() * 7, -6 - Math.random() * 28);
+}
+const dustGeometry = new THREE.BufferGeometry();
+dustGeometry.setAttribute('position', new THREE.Float32BufferAttribute(dustPositions, 3));
+const dust = new THREE.Points(dustGeometry, new THREE.PointsMaterial({ map: dotTexture, color: 0xfff0c0, size: 0.14, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(dust);
+
+// ---------- light shaft in the back arch opening ----------
+const archShaft = flatShape([[430, 1000], [700, 1000], [760, 1800], [420, 1800]], 0xffe6a8, 33, 0.25, scene, true);
+
+// ---------- keep the picture 9:16 and as big as the window allows ----------
+function resizeToFit() {
+  const width = Math.floor(Math.min(window.innerWidth, window.innerHeight * 9 / 16));
+  renderer.setSize(width, Math.floor(width * 16 / 9));
+}
+window.addEventListener('resize', resizeToFit);
+resizeToFit();
+
+// ---------- camera path ----------
+// start framed like the scene image, then pull back, rise and arc to the right while looking at the arch and figure
+const cameraPath = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(1.6, 0.8, 4.5), new THREE.Vector3(4, 1.7, 9.5)]);
+const lookPath = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, -60), new THREE.Vector3(0, -0.4, -30), new THREE.Vector3(0, -1.3, -29)]);
+
+// ---------- animation ----------
+const startTime = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const seconds = Math.min((performance.now() - startTime) / 1000, DURATION_SECONDS);
+  const timeFraction = seconds / DURATION_SECONDS;
+  // smooth ease in and ease out over the whole duration
+  const progress = THREE.MathUtils.smootherstep(timeFraction, 0, 1);
+  camera.position.copy(cameraPath.getPoint(progress));
+  camera.lookAt(lookPath.getPoint(progress));
+
+  // the light rises from 2 to 4, so the beams get stronger and the sun light gets brighter
+  const lightLevel = 2 + 2 * timeFraction;
+  warmLight.intensity = lightLevel * 0.75;
+  floorBeams[0].material.opacity = 0.2 * lightLevel / 2 * 0.9;
+  floorBeams[1].material.opacity = 0.18 * lightLevel / 2 * 0.9;
+  archShaft.material.opacity = 0.15 * lightLevel / 2;
+  sunGlow.material.opacity = 0.5 + 0.15 * lightLevel;
+  for (const glow of pillarCrackGlow) glow.material.opacity = 0.5 + 0.2 * lightLevel / 2 + 0.2 * Math.sin(seconds * 2);
+
+  // mist drifts sideways, dust drifts up and across slowly
+  mistLayers.position.x = 0.2 * seconds;
+  dust.position.y = 0.05 * seconds;
+  dust.position.x = 0.05 * seconds;
+
+  // the figure breathes slowly and shifts weight from one leg to the other
+  coat.scale.x = 1.35 * (1 + 0.012 * Math.sin(seconds * 1.6));
+  upperBody.rotation.z = 0.02 * Math.sin(seconds * 0.5);
+  upperBody.position.x = 0.8 * Math.sin(seconds * 0.5);
+  head.rotation.y = 0.05 * Math.sin(seconds * 0.4);
+
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

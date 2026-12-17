@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ruined Battlefield with a Red and Yellow Iron Mask - Mid-Century Poster Animation</title>
+<meta name="claude:search" content="A 10 second looping animated illustration in a vintage mid-century airline poster style. An empty battered red and yellow iron mask rests on broken concrete beside a fading glowing lantern, with smoking wrecked machines and a huge orange sun cutting through dark clouds behind. Painted gouache look with halftone dots, cross hatching and ink blots. Also called a Three.js motion poster or retro-futurist dusk landscape.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+// ---------------------------------------------------------------------------
+// Basic settings
+// ---------------------------------------------------------------------------
+THREE.ColorManagement.enabled = false;   // hex palette colours appear exactly as written
+const VIDEO_DURATION_SECONDS = 10;
+const ASPECT_RATIO = 16 / 9;             // horizontal
+const FADE_SECONDS = 0.7;
+
+// ---------------------------------------------------------------------------
+// Palette (mid-century pastels plus contrast colours)
+// ---------------------------------------------------------------------------
+const palette = {
+  dustyPink: '#d9a0a8', peach: '#f4b894', butter: '#f6df8a', burntOrange: '#c8561f',
+  fuchsia: '#c2287a', powderBlue: '#a9cbe0', sageMint: '#a8c9ae', lavender: '#bba8d8',
+  cream: '#f6ecd6', plum: '#4a2c4f',
+  teal: '#0f5a63', indigo: '#1e2a5a', tomato: '#d8362b', marigold: '#f0a81c',
+  sunOrange: '#f28a1e', deepInk: '#150f26'
+};
+
+// turns a hex colour into GLSL text like vec3(0.1,0.2,0.3)
+function hexToGlslVec3(hexColor) {
+  const color = new THREE.Color(hexColor);
+  return `vec3(${color.r.toFixed(4)},${color.g.toFixed(4)},${color.b.toFixed(4)})`;
+}
+
+// ---------------------------------------------------------------------------
+// Shared GLSL: palette constants, noise, sky colour (used by every shader)
+// ---------------------------------------------------------------------------
+const paletteConstantsGlsl = Object.entries(palette)
+  .map(([name, hex]) => `const vec3 c_${name} = ${hexToGlslVec3(hex)};`).join('\n');
+
+const noiseGlsl = `
+float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise2(vec2 p) {
+  vec2 cell = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(cell); float b = hash21(cell + vec2(1.0, 0.0));
+  float c = hash21(cell + vec2(0.0, 1.0)); float d = hash21(cell + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm2(vec2 p) {
+  float total = 0.0; float amplitude = 0.5;
+  for (int i = 0; i < 4; i++) { total += amplitude * noise2(p); p = p * 2.03 + vec2(17.0, 9.0); amplitude *= 0.5; }
+  return total;
+}
+float hash31(vec3 p) { p = fract(p * 0.3183099 + vec3(0.71, 0.113, 0.419)); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise3(vec3 p) {
+  vec3 cell = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float n000 = hash31(cell);                         float n100 = hash31(cell + vec3(1.0, 0.0, 0.0));
+  float n010 = hash31(cell + vec3(0.0, 1.0, 0.0));   float n110 = hash31(cell + vec3(1.0, 1.0, 0.0));
+  float n001 = hash31(cell + vec3(0.0, 0.0, 1.0));   float n101 = hash31(cell + vec3(1.0, 0.0, 1.0));
+  float n011 = hash31(cell + vec3(0.0, 1.0, 1.0));   float n111 = hash31(cell + vec3(1.0, 1.0, 1.0));
+  return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+             mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+}
+`;
+
+const commonGlsl = `
+${paletteConstantsGlsl}
+uniform float uTime;
+uniform float uDuration;
+uniform vec3 uSunDir;
+
+// soft airbrushed ramp from deep plum up to cream
+vec3 paletteRamp(float x) {
+  vec3 c = mix(c_plum, c_fuchsia, smoothstep(0.0, 0.2, x));
+  c = mix(c, c_burntOrange, smoothstep(0.2, 0.45, x));
+  c = mix(c, c_peach, smoothstep(0.45, 0.7, x));
+  c = mix(c, c_butter, smoothstep(0.7, 0.9, x));
+  c = mix(c, c_cream, smoothstep(0.9, 1.0, x));
+  return c;
+}
+
+// the one sky gradient shared by the sky dome, haze and puddle reflections
+vec3 skyColor(vec3 dir) {
+  float h = clamp(dir.y, 0.0, 1.0);
+  vec3 col = mix(c_peach, c_dustyPink, smoothstep(0.0, 0.16, h));
+  col = mix(col, c_lavender, smoothstep(0.1, 0.45, h));
+  col = mix(col, c_indigo, smoothstep(0.4, 1.0, h) * 0.8);
+  float sunAmount = max(dot(dir, uSunDir), 0.0);
+  float glow = pow(sunAmount, 6.0) * (1.0 - 0.6 * smoothstep(0.0, 0.5, h));
+  col = mix(col, paletteRamp(0.45 + 0.5 * glow), glow * 0.85);
+  return col;
+}
+`;
+
+// uniforms every material shares (same objects, so one update reaches all)
+const sharedUniforms = {
+  uTime: { value: 0 },
+  uDuration: { value: VIDEO_DURATION_SECONDS },
+  uSunDir: { value: new THREE.Vector3(-0.16, 0.24, -1).normalize() },
+  uLanternPos: { value: new THREE.Vector3(0.85, 0.2, 0.6) },
+  uLanternGlow: { value: 0.9 }
+};
+
+// ---------------------------------------------------------------------------
+// Renderer, scene, camera, composer
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+const pixelRatio = Math.min(window.devicePixelRatio, 1.6);
+renderer.setPixelRatio(pixelRatio);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(48, ASPECT_RATIO, 0.05, 400);
+
+const renderTarget = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, renderTarget);
+composer.addPass(new RenderPass(scene, camera));   // always first, or the screen is black
+
+// ---------------------------------------------------------------------------
+// Final grade pass: grain, halftone dots, cross hatching, ink blots, split tone
+// ---------------------------------------------------------------------------
+const gradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uResolution: { value: new THREE.Vector2(1280, 720) },
+    uPhase: { value: 0 },
+    uFade: { value: 0 }
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uResolution;
+    uniform float uPhase;
+    uniform float uFade;
+    varying vec2 vUv;
+    ${paletteConstantsGlsl}
+    ${noiseGlsl}
+    void main() {
+      // tiny hand-made wobble
+      vec2 wobble = (vec2(noise2(vUv * 30.0), noise2(vUv * 30.0 + 9.1)) - 0.5) * 0.002;
+      vec3 color = texture2D(tDiffuse, vUv + wobble).rgb;
+      float luminance = dot(color, vec3(0.299, 0.587, 0.114));
+
+      // mild contrast curve
+      color = mix(color, color * color * (3.0 - 2.0 * color), 0.3);
+
+      // split tone: cool plum shadows, warm cream highlights (keeps brightness)
+      vec3 toneColor = mix(c_plum, c_cream, luminance);
+      color += (toneColor - vec3(luminance)) * 0.16;
+
+      vec2 pixelPos = gl_FragCoord.xy;
+
+      // halftone dots on a 45 degree grid, only in mid and dark areas
+      float cellSize = uResolution.y / 160.0;
+      mat2 rotate45 = mat2(0.7071, -0.7071, 0.7071, 0.7071);
+      vec2 cellUv = fract((rotate45 * pixelPos) / cellSize) - 0.5;
+      float dotRadius = 0.5 * sqrt(clamp(1.0 - luminance, 0.0, 1.0)) * 0.9;
+      float dotShape = 1.0 - smoothstep(dotRadius - 0.1, dotRadius + 0.1, length(cellUv));
+      float halftoneMask = 1.0 - smoothstep(0.5, 0.85, luminance);
+      color = mix(color, c_plum, dotShape * halftoneMask * 0.3);
+
+      // fine cross hatching in the darkest shadows
+      float wave = 2.0 * noise2(pixelPos * 0.02);
+      float hatchOne = smoothstep(0.55, 0.9, sin((pixelPos.x + pixelPos.y) * 1.1 + wave));
+      float hatchTwo = smoothstep(0.55, 0.9, sin((pixelPos.x - pixelPos.y) * 1.1 + wave)) * (1.0 - smoothstep(0.05, 0.16, luminance));
+      float hatchMask = 1.0 - smoothstep(0.12, 0.3, luminance);
+      color = mix(color, c_indigo, max(hatchOne, hatchTwo) * hatchMask * 0.4);
+
+      // soft ink blots near the edges, drifting very slowly
+      vec2 blotUv = vUv * vec2(uResolution.x / uResolution.y, 1.0) * 2.2 + vec2(sin(uPhase), cos(uPhase)) * 0.06;
+      float blotShape = smoothstep(0.62, 0.8, fbm2(blotUv));
+      float edgeWeight = smoothstep(0.35, 0.8, length((vUv - 0.5) * 1.4));
+      color = mix(color, c_plum, blotShape * edgeWeight * 0.32);
+
+      // fine paper grain
+      float grain = hash21(floor(pixelPos)) - 0.5;
+      color += grain * vec3(0.05, 0.045, 0.04);
+
+      // light vignette
+      float vignette = 1.0 - 0.3 * smoothstep(0.35, 1.0, length((vUv - 0.5) * vec2(1.0, 0.9) * 1.4));
+      color *= vignette;
+
+      color *= uFade;
+      color = clamp(color, 0.0, 1.0);
+      if (any(isnan(color)) || any(isinf(color))) color = vec3(0.96, 0.92, 0.84);
+      gl_FragColor = vec4(color, 1.0);
+    }
+  `
+};
+const gradePass = new ShaderPass(gradeShader);
+composer.addPass(gradePass);
+
+// fit the 16:9 canvas inside the window, centered, black bars around it
+function resizeToWindow() {
+  let width = window.innerWidth;
+  let height = Math.round(width / ASPECT_RATIO);
+  if (height > window.innerHeight) { height = window.innerHeight; width = Math.round(height * ASPECT_RATIO); }
+  renderer.setSize(width, height);
+  composer.setPixelRatio(pixelRatio);
+  composer.setSize(width, height);
+  gradePass.uniforms.uResolution.value.set(width * pixelRatio, height * pixelRatio);
+}
+window.addEventListener('resize', resizeToWindow);
+resizeToWindow();
+
+// ---------------------------------------------------------------------------
+// Poster material: soft toon shading, golden rim, lantern light, haze
+// ---------------------------------------------------------------------------
+const posterVertexShader = `
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying vec3 vObjPos;
+  void main() {
+    vObjPos = position;
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPosition.xyz;
+    vWorldNormal = normalize(transpose(inverse(mat3(modelMatrix))) * normal);
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`;
+
+const posterFragmentShader = `
+  ${commonGlsl}
+  ${noiseGlsl}
+  uniform vec3 uShadowColor;
+  uniform vec3 uMidColor;
+  uniform vec3 uLightColor;
+  uniform vec3 uRimColor;
+  uniform vec3 uPatchColor;
+  uniform float uRimAmount;
+  uniform float uPatchAmount;
+  uniform float uContact;
+  uniform float uHelmet;
+  uniform float uPuddle;
+  uniform float uFogDensity;
+  uniform vec3 uLanternPos;
+  uniform float uLanternGlow;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying vec3 vObjPos;
+
+  void main() {
+    vec3 normal = normalize(vWorldNormal);
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    float distanceToCamera = length(cameraPosition - vWorldPos);
+    float facing = dot(normal, viewDir);
+    bool isInterior = facing < 0.0;
+    if (isInterior) normal = -normal;
+
+    // soft wrapped light: sky fill from above plus the low sun
+    float patchNoise = noise3(vWorldPos * 3.0) * 0.65 + noise3(vWorldPos * 9.0) * 0.35;
+    float sunWrap = dot(normal, uSunDir) * 0.5 + 0.5;
+    float skyFill = normal.y * 0.5 + 0.5;
+    float lightness = clamp(0.18 + 0.32 * skyFill + 0.38 * sunWrap + (patchNoise - 0.5) * 0.22, 0.0, 1.0);
+    vec3 col = mix(uShadowColor, uMidColor, smoothstep(0.0, 0.5, lightness));
+    col = mix(col, uLightColor, smoothstep(0.45, 1.0, lightness));
+
+    // worn patches (charcoal, rust, ash)
+    float patchMask = smoothstep(0.55, 0.75, noise3(vWorldPos * 2.2 + 11.0));
+    col = mix(col, uPatchColor * (0.55 + 0.6 * lightness), patchMask * uPatchAmount);
+
+    // golden rim on the side facing the sun
+    float rim = pow(1.0 - max(facing, 0.0), 2.2) * smoothstep(-0.1, 0.55, dot(normal, uSunDir));
+    col += uRimColor * rim * uRimAmount;
+
+    // warm cream glow from the lantern
+    vec3 toLantern = uLanternPos - vWorldPos;
+    float lanternDistance = length(toLantern);
+    float lanternFacing = max(dot(normal, toLantern / max(lanternDistance, 0.001)), 0.0);
+    col += c_cream * lanternFacing * uLanternGlow / (1.0 + lanternDistance * lanternDistance * 7.0) * 0.9;
+
+    // darken where objects touch the ground
+    col *= mix(1.0, mix(0.55, 1.0, smoothstep(0.0, 0.5, vWorldPos.y)), uContact);
+
+    // helmet only: open visor slot, cracks, empty hollow inside
+    if (uHelmet > 0.5) {
+      float frontness = smoothstep(0.08, 0.22, vObjPos.z);
+
+      // yellow gold faceplate on the front of the red mask
+      float plateBottom = smoothstep(0.06, 0.1, vObjPos.y);
+      float plateTop = 1.0 - smoothstep(0.46, 0.5, vObjPos.y);
+      float plateSides = 1.0 - smoothstep(0.17, 0.21, abs(vObjPos.x));
+      float facePlate = frontness * plateBottom * plateTop * plateSides;
+      vec3 goldColor = mix(mix(c_burntOrange, c_marigold, smoothstep(0.2, 0.5, lightness)), c_butter, smoothstep(0.5, 0.9, lightness));
+      col = mix(col, goldColor, facePlate);
+
+      // two narrow eye slits and a thin mouth line, nothing inside
+      float eyeHeight = smoothstep(0.285, 0.3, vObjPos.y) * (1.0 - smoothstep(0.335, 0.35, vObjPos.y));
+      float eyeSides = 1.0 - smoothstep(0.03, 0.05, abs(abs(vObjPos.x) - 0.09));
+      float eyeSlits = facePlate * eyeHeight * eyeSides;
+      float mouthLine = facePlate * (1.0 - smoothstep(0.0, 0.012, abs(vObjPos.y - 0.15))) * (1.0 - smoothstep(0.08, 0.11, abs(vObjPos.x)));
+      col = mix(col, c_deepInk, max(eyeSlits, mouthLine) * 0.96);
+
+      // cracks across the front
+      float crackNoise = abs(noise3(vObjPos * vec3(8.0, 11.0, 8.0)) - 0.5);
+      float crackHeight = smoothstep(0.15, 0.3, vObjPos.y) * (1.0 - smoothstep(0.5, 0.6, vObjPos.y));
+      float crackLine = (1.0 - smoothstep(0.0, 0.018, crackNoise)) * frontness * crackHeight;
+      col = mix(col, c_deepInk, crackLine * 0.75);
+      if (isInterior) col = mix(c_deepInk, c_plum, 0.25 + 0.2 * patchNoise) * 0.9;
+    }
+
+    // ground only: puddles that mirror the sky
+    if (uPuddle > 0.5) {
+      float puddleMask = smoothstep(0.64, 0.7, fbm2(vWorldPos.xz * 0.16 + 3.0));
+      puddleMask *= smoothstep(2.5, 5.0, length(vWorldPos.xz));
+      vec3 reflected = reflect(-viewDir, vec3(0.0, 1.0, 0.0));
+      col = mix(col, skyColor(reflected) * 0.95, puddleMask * 0.85);
+    }
+
+    // haze: far things fade toward the warm horizon colour
+    float fogAmount = 1.0 - exp(-distanceToCamera * uFogDensity);
+    vec3 pointDir = normalize(vWorldPos - cameraPosition);
+    vec3 hazeColor = skyColor(normalize(vec3(pointDir.x, 0.03, pointDir.z)));
+    col = mix(col, hazeColor, fogAmount * 0.85);
+
+    col = clamp(col, 0.0, 1.0);
+    if (any(isnan(col)) || any(isinf(col))) col = c_cream;
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+// makes one poster material from three tones: shadow, mid, light
+function makePosterMaterial(shadowHex, midHex, lightHex, options = {}) {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    vertexShader: posterVertexShader,
+    fragmentShader: posterFragmentShader,
+    uniforms: {
+      ...sharedUniforms,
+      uShadowColor: { value: new THREE.Color(shadowHex) },
+      uMidColor: { value: new THREE.Color(midHex) },
+      uLightColor: { value: new THREE.Color(lightHex) },
+      uRimColor: { value: new THREE.Color(palette.butter) },
+      uPatchColor: { value: new THREE.Color(options.patchHex || '#2c2233') },
+      uRimAmount: { value: options.rimAmount ?? 0.8 },
+      uPatchAmount: { value: options.patchAmount ?? 0.3 },
+      uContact: { value: options.contact ?? 1.0 },
+      uHelmet: { value: options.isHelmet ? 1.0 : 0.0 },
+      uPuddle: { value: options.isGround ? 1.0 : 0.0 },
+      uFogDensity: { value: options.fogDensity ?? 0.04 }
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function smoothstepJs(edgeLow, edgeHigh, x) {
+  const t = Math.min(Math.max((x - edgeLow) / (edgeHigh - edgeLow), 0), 1);
+  return t * t * (3 - 2 * t);
+}
+function seededRandom(seed) {
+  // small repeatable random number generator so the scene is always the same
+  let state = seed;
+  return () => { state = (state * 1664525 + 1013904223) % 4294967296; return state / 4294967296; };
+}
+
+// gentle rolling ground, flat around the hero so nothing floats
+function groundHeightAt(x, z) {
+  const distanceFromHero = Math.hypot(x, z + 1.0);
+  const flatten = smoothstepJs(3.0, 9.0, distanceFromHero);
+  return flatten * (0.28 * Math.sin(x * 0.35 + 1.3) * Math.cos(z * 0.28 + 0.4) + 0.16 * Math.sin(x * 0.8 + z * 0.55 + 2.0));
+}
+
+// ---------------------------------------------------------------------------
+// Sky dome: gradient, big orange sun, wall of dark cloud ribbons with a gap
+// ---------------------------------------------------------------------------
+const skyMaterial = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: { ...sharedUniforms },
+  vertexShader: `
+    varying vec3 vDir;
+    void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    ${commonGlsl}
+    ${noiseGlsl}
+    varying vec3 vDir;
+    void main() {
+      vec3 dir = normalize(vDir);
+      vec3 col = skyColor(dir);
+      float azimuth = atan(dir.x, -dir.z);
+      float sunAzimuth = atan(uSunDir.x, -uSunDir.z);
+      float angleToSun = acos(clamp(dot(dir, uSunDir), -1.0, 1.0));
+
+      // clean sun disc with two soft rings
+      float sunDisc = 1.0 - smoothstep(0.058, 0.068, angleToSun);
+      float ringInner = 1.0 - smoothstep(0.095, 0.105, angleToSun);
+      float ringOuter = 1.0 - smoothstep(0.14, 0.155, angleToSun);
+      col = mix(col, c_butter, ringOuter * 0.22);
+      col = mix(col, c_marigold, ringInner * 0.35);
+      col = mix(col, mix(c_sunOrange, c_butter, 1.0 - smoothstep(0.0, 0.06, angleToSun)), sunDisc);
+
+      // long flowing cloud ribbons, thinned out around the sun to make a gap
+      float height = dir.y;
+      float drift = 0.04 * sin(uTime * 6.2832 / uDuration);
+      vec2 toSun = vec2(azimuth - sunAzimuth, (height - uSunDir.y) * 2.2);
+      float gap = 1.0 - smoothstep(0.05, 0.42, length(toSun));
+      float noiseOne = fbm2(vec2(azimuth * 2.2 + drift, height * 7.0));
+      float noiseTwo = fbm2(vec2(azimuth * 3.5 - drift * 1.5 + 4.0, height * 11.0 + 2.0));
+      float density = noiseOne * 0.65 + noiseTwo * 0.5 + 0.12 * smoothstep(0.1, 0.5, height) - gap * 0.55;
+      float cloud = smoothstep(0.42, 0.78, density);
+      cloud *= smoothstep(0.02, 0.09, height + noiseOne * 0.03);
+
+      // dark plum and indigo clouds with burnt orange edges near the sun
+      float edge = smoothstep(0.42, 0.6, density) * (1.0 - smoothstep(0.6, 0.85, density));
+      float sunCloseness = exp(-length(toSun) * 2.5);
+      vec3 darkCloud = mix(c_indigo, c_plum, noiseTwo);
+      vec3 litEdge = mix(c_plum * 1.3, c_burntOrange, sunCloseness);
+      vec3 cloudColor = mix(darkCloud, litEdge, clamp(edge * sunCloseness * 1.2 + edge * 0.15, 0.0, 1.0));
+      col = mix(col, cloudColor, cloud * 0.95);
+
+      col = clamp(col, 0.0, 1.0);
+      if (any(isnan(col)) || any(isinf(col))) col = c_cream;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(300, 48, 24), skyMaterial);
+skyDome.renderOrder = -10;
+scene.add(skyDome);
+
+// ---------------------------------------------------------------------------
+// Three thin branching threads of pale blue light at the far right horizon
+// ---------------------------------------------------------------------------
+const threadMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  uniforms: { ...sharedUniforms },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    ${commonGlsl}
+    varying vec2 vUv;
+    void main() {
+      float acrossDistance = abs(vUv.x * 2.0 - 1.0);
+      float core = 1.0 - smoothstep(0.0, 1.0, acrossDistance);
+      float shimmer = 0.7 + 0.3 * sin(6.2832 * (vUv.y * 5.0 - uTime / uDuration * 2.0));
+      float alongFade = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.75, 1.0, vUv.y));
+      float alpha = core * core * shimmer * alongFade * 0.9;
+      vec3 col = mix(c_powderBlue, vec3(0.88, 0.95, 0.98), core);
+      gl_FragColor = vec4(col, alpha);
+    }
+  `
+});
+
+// flat tapered ribbon along a curve, lying in a plane facing the camera
+function makeThreadRibbon(controlPoints, widthStart, widthEnd) {
+  const curve = new THREE.CatmullRomCurve3(controlPoints);
+  const sampleCount = 60;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  for (let i = 0; i <= sampleCount; i++) {
+    const along = i / sampleCount;
+    const point = curve.getPoint(along);
+    const tangent = curve.getTangent(along);
+    const halfWidth = (widthStart + (widthEnd - widthStart) * along) * 0.5;
+    const sideX = -tangent.y * halfWidth;
+    const sideY = tangent.x * halfWidth;
+    positions.push(point.x + sideX, point.y + sideY, point.z, point.x - sideX, point.y - sideY, point.z);
+    uvs.push(0, along, 1, along);
+    if (i < sampleCount) { const a = i * 2; indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  const mesh = new THREE.Mesh(geometry, threadMaterial);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return curve;
+}
+
+const threadPlaneZ = -74;
+const threadMainCurves = [
+  [[50, 3], [46, 12], [40, 24], [30, 36]],
+  [[50, 3], [44, 9], [34, 13], [22, 15]],
+  [[50, 3], [53, 14], [52, 26], [46, 36]]
+];
+const threadBranchOffsets = [[[-3, 7], [-10, 10]], [[-4, -4], [-11, -6]], [[-4, 6], [-8, 14]]];
+threadMainCurves.forEach((points, index) => {
+  const mainCurve = makeThreadRibbon(points.map(([x, y]) => new THREE.Vector3(x, y, threadPlaneZ)), 0.8, 0.25);
+  // each main thread splits once into a thinner branch
+  const branchStart = mainCurve.getPoint(0.45);
+  const branchPoints = [branchStart.clone()];
+  threadBranchOffsets[index].forEach(([dx, dy]) => branchPoints.push(new THREE.Vector3(branchStart.x + dx, branchStart.y + dy, threadPlaneZ)));
+  makeThreadRibbon(branchPoints, 0.45, 0.15);
+});
+
+// ---------------------------------------------------------------------------
+// Distant ruined ridges, lighter and warmer the farther they are
+// ---------------------------------------------------------------------------
+const ridgeMaterialFor = (topHex, bottomHex, peakHeight) => new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  uniforms: { uTopColor: { value: new THREE.Color(topHex) }, uBottomColor: { value: new THREE.Color(bottomHex) }, uPeakHeight: { value: peakHeight } },
+  vertexShader: `
+    varying float vHeight;
+    void main() { vHeight = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    uniform vec3 uTopColor; uniform vec3 uBottomColor; uniform float uPeakHeight;
+    varying float vHeight;
+    void main() {
+      float gradient = smoothstep(-1.0, uPeakHeight, vHeight);
+      gl_FragColor = vec4(mix(uBottomColor, uTopColor, gradient), 1.0);
+    }
+  `
+});
+
+// one smooth silhouette strip with a few leaning spires (centre x, height, width)
+function makeRidgeLayer(depthZ, baseHeight, rollAmount, spires, topHex, bottomHex) {
+  const halfWidth = Math.abs(depthZ) * 1.4;
+  const segmentCount = 400;
+  const positions = [];
+  const indices = [];
+  let peakHeight = 0;
+  for (let i = 0; i <= segmentCount; i++) {
+    const x = -halfWidth + (2 * halfWidth * i) / segmentCount;
+    let topY = baseHeight + rollAmount * (0.5 + 0.5 * Math.sin(x * 0.07 + depthZ) * Math.cos(x * 0.031));
+    spires.forEach(([centerX, spireHeight, spireWidth]) => { topY += spireHeight * Math.exp(-Math.pow((x - centerX) / spireWidth, 2)); });
+    peakHeight = Math.max(peakHeight, topY);
+    positions.push(x, -4, depthZ, x, topY, depthZ);
+    if (i < segmentCount) { const a = i * 2; indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  scene.add(new THREE.Mesh(geometry, ridgeMaterialFor(topHex, bottomHex, peakHeight)));
+}
+makeRidgeLayer(-18, 0.5, 1.2, [[18, 2.6, 0.8], [-22, 2.2, 1.0]], '#3d2a4c', '#8a5a7a');
+makeRidgeLayer(-30, 1.2, 2.0, [[20, 3.8, 1.0], [-30, 3.0, 1.2], [34, 2.4, 0.7]], '#70507c', '#c98a98');
+makeRidgeLayer(-44, 1.8, 3.0, [[26, 5.0, 1.2], [-36, 4.2, 1.4], [42, 3.4, 1.0]], '#a083a6', '#e8a08a');
+makeRidgeLayer(-58, 2.4, 3.6, [[24, 6.4, 1.4], [34, 4.6, 0.9], [-48, 5.4, 1.6]], '#d0a2b4', '#f4b894');
+
+// ---------------------------------------------------------------------------
+// Ground
+// ---------------------------------------------------------------------------
+const groundGeometry = new THREE.PlaneGeometry(100, 100, 200, 200);
+groundGeometry.rotateX(-Math.PI / 2);
+const groundPositions = groundGeometry.attributes.position;
+for (let i = 0; i < groundPositions.count; i++) {
+  const worldX = groundPositions.getX(i);
+  const worldZ = groundPositions.getZ(i) - 40;   // plane is moved back by 40 below
+  groundPositions.setY(i, groundHeightAt(worldX, worldZ));
+}
+groundGeometry.computeVertexNormals();
+const ground = new THREE.Mesh(groundGeometry, makePosterMaterial('#43304f', '#8a7390', '#d1b3a8', { isGround: true, contact: 0.0, rimAmount: 0.3, patchHex: '#2f2540', patchAmount: 0.5, fogDensity: 0.03 }));
+ground.position.z = -40;
+scene.add(ground);
+
+// ---------------------------------------------------------------------------
+// Hero: broken concrete slab, rubble, empty helmet
+// ---------------------------------------------------------------------------
+const concreteMaterial = makePosterMaterial('#5a4668', '#a898b4', '#eedcc8', { patchAmount: 0.25 });
+
+// a squashed, slightly lumpy sphere used for slab and rubble (smooth, no hard blocks)
+function makeLumpyStone(scaleX, scaleY, scaleZ, lumpSeed) {
+  const geometry = new THREE.IcosahedronGeometry(1, 3);
+  const positions = geometry.attributes.position;
+  for (let i = 0; i < positions.count; i++) {
+    const x = positions.getX(i); const y = positions.getY(i); const z = positions.getZ(i);
+    const lump = 1 + 0.07 * Math.sin(x * 5 + lumpSeed) + 0.05 * Math.sin(z * 7 + lumpSeed * 2) + 0.03 * Math.sin(y * 9 + lumpSeed);
+    positions.setXYZ(i, x * lump * scaleX, y * lump * scaleY, z * lump * scaleZ);
+  }
+  geometry.computeVertexNormals();
+  return new THREE.Mesh(geometry, concreteMaterial);
+}
+
+const concreteSlab = makeLumpyStone(1.15, 0.17, 0.85, 1.0);
+concreteSlab.position.set(-0.1, 0.0, 0.05);
+scene.add(concreteSlab);
+
+// scattered rubble chunks around the slab (x, z, size)
+[[-1.3, 0.5, 0.2], [1.5, -0.4, 0.26], [-0.7, -0.9, 0.18], [0.5, -1.2, 0.3], [-2.0, -0.6, 0.35], [2.4, 0.5, 0.2]].forEach(([x, z, size], index) => {
+  const chunk = makeLumpyStone(size * 1.3, size * 0.6, size, index * 1.7);
+  chunk.position.set(x, groundHeightAt(x, z) + size * 0.2, z);
+  chunk.rotation.y = index;
+  scene.add(chunk);
+});
+
+// helmet shell: smooth lathe dome, a little longer front to back
+const helmetMaterial = makePosterMaterial('#5a0f1c', '#d8362b', '#f26a4a', { isHelmet: true, patchHex: '#3a0c18', patchAmount: 0.4, rimAmount: 1.0, fogDensity: 0.02 });
+const helmetProfile = new THREE.SplineCurve([
+  new THREE.Vector2(0.25, 0.0), new THREE.Vector2(0.29, 0.1), new THREE.Vector2(0.31, 0.25),
+  new THREE.Vector2(0.29, 0.4), new THREE.Vector2(0.22, 0.52), new THREE.Vector2(0.12, 0.58), new THREE.Vector2(0.01, 0.6)
+]).getPoints(48);
+const helmetGeometry = new THREE.LatheGeometry(helmetProfile, 48);
+helmetGeometry.scale(1, 1, 1.2);
+
+const helmetGroup = new THREE.Group();
+helmetGroup.add(new THREE.Mesh(helmetGeometry, helmetMaterial));
+
+// thick curved crest running front to back over the top
+const crestCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 0.42, 0.36), new THREE.Vector3(0, 0.57, 0.2), new THREE.Vector3(0, 0.62, 0.0),
+  new THREE.Vector3(0, 0.57, -0.2), new THREE.Vector3(0, 0.42, -0.36)
+]);
+helmetGroup.add(new THREE.Mesh(new THREE.TubeGeometry(crestCurve, 32, 0.026, 10, false), helmetMaterial));
+
+// bottom rim ring
+const helmetRim = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.022, 12, 48), helmetMaterial);
+helmetRim.rotation.x = Math.PI / 2;
+helmetRim.scale.set(1, 1.2, 1);
+helmetRim.position.y = 0.02;
+helmetGroup.add(helmetRim);
+
+// resting on the slab, tilted to the left, visor turned slightly left
+helmetGroup.position.set(-0.05, 0.12, 0.1);
+helmetGroup.rotation.set(-0.12, -0.45, 0.28);
+scene.add(helmetGroup);
+
+// ---------------------------------------------------------------------------
+// Lantern: glowing orb in a small bronze cradle, half buried in ash
+// ---------------------------------------------------------------------------
+const lanternPosition = new THREE.Vector3(0.85, 0.2, 0.6);
+sharedUniforms.uLanternPos.value.copy(lanternPosition);
+
+const ashMound = makeLumpyStone(0.42, 0.16, 0.38, 4.0);
+ashMound.material = makePosterMaterial('#4a3a58', '#9486a0', '#d8cbd0', { patchAmount: 0.2 });
+ashMound.position.set(lanternPosition.x, 0.0, lanternPosition.z);
+scene.add(ashMound);
+
+const lanternBronzeMaterial = makePosterMaterial('#3b2a2a', '#a0642d', '#f0b45a', { patchAmount: 0.3, fogDensity: 0.02 });
+const lanternOrbMaterial = new THREE.ShaderMaterial({
+  uniforms: { ...sharedUniforms },
+  vertexShader: `
+    varying vec3 vNormal; varying vec3 vViewDir;
+    void main() {
+      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+      vNormal = normalize(mat3(modelMatrix) * normal);
+      vViewDir = normalize(cameraPosition - worldPosition.xyz);
+      gl_Position = projectionMatrix * viewMatrix * worldPosition;
+    }
+  `,
+  fragmentShader: `
+    ${commonGlsl}
+    uniform vec3 uLanternPos; uniform float uLanternGlow;
+    varying vec3 vNormal; varying vec3 vViewDir;
+    void main() {
+      float centerAmount = pow(max(dot(normalize(vNormal), normalize(vViewDir)), 0.0), 1.5);
+      vec3 dimColor = mix(c_burntOrange, c_peach, 0.4);
+      vec3 brightColor = mix(c_butter, c_cream, centerAmount);
+      vec3 col = mix(dimColor, brightColor, clamp(uLanternGlow, 0.0, 1.0));
+      gl_FragColor = vec4(min(col, c_cream), 1.0);
+    }
+  `
+});
+const lanternGroup = new THREE.Group();
+lanternGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.1, 32, 24), lanternOrbMaterial));
+const lanternRingA = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.022, 12, 40), lanternBronzeMaterial);
+const lanternRingB = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.022, 12, 40), lanternBronzeMaterial);
+lanternRingB.rotation.y = Math.PI / 2;
+lanternRingA.rotation.x = 0.2;
+lanternGroup.add(lanternRingA, lanternRingB);
+lanternGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.075, 20, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), lanternBronzeMaterial).translateY(-0.1));
+lanternGroup.position.copy(lanternPosition);
+lanternGroup.rotation.z = 0.2;
+scene.add(lanternGroup);
+
+// soft small halo around the lantern (kept faint on purpose)
+const lanternHaloMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  uniforms: { ...sharedUniforms },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: `
+    ${commonGlsl}
+    uniform vec3 uLanternPos; uniform float uLanternGlow;
+    varying vec2 vUv;
+    void main() {
+      float radial = 1.0 - smoothstep(0.0, 0.5, length(vUv - 0.5));
+      gl_FragColor = vec4(c_butter, radial * radial * 0.22 * uLanternGlow);
+    }
+  `
+});
+const lanternHalo = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5), lanternHaloMaterial);
+lanternHalo.position.copy(lanternPosition);
+scene.add(lanternHalo);
+
+// ---------------------------------------------------------------------------
+// Midground: three tall wrecked machines, leaning away, each with a smoke source
+// ---------------------------------------------------------------------------
+const smokeSources = [];
+
+function makeWreckedMachine(height, baseX, baseZ, leanX, leanZ, tones) {
+  const machineGroup = new THREE.Group();
+  const radiusScale = height * 0.11;
+  const material = makePosterMaterial(tones[0], tones[1], tones[2], { patchHex: '#5a3a3c', patchAmount: 0.35, rimAmount: 0.9 });
+
+  // main smooth tapered body with a bulge in the middle
+  const bodyProfile = new THREE.SplineCurve([
+    [0.95, 0], [0.7, 0.04], [0.45, 0.14], [0.52, 0.28], [0.4, 0.42], [0.3, 0.55], [0.36, 0.66], [0.27, 0.78], [0.2, 0.9], [0.1, 1.0]
+  ].map(([radius, up]) => new THREE.Vector2(radius * radiusScale, up * height))).getPoints(60);
+  machineGroup.add(new THREE.Mesh(new THREE.LatheGeometry(bodyProfile, 40), material));
+
+  // two thick rings around the body
+  [[0.28, 0.54], [0.66, 0.38]].forEach(([up, ringRadiusFactor]) => {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(ringRadiusFactor * radiusScale, 0.07 * radiusScale, 12, 40), material);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = up * height;
+    machineGroup.add(ring);
+  });
+
+  // one short thick bent pipe sticking out of the side
+  const pipeCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.28 * radiusScale, 0.56 * height, 0), new THREE.Vector3(0.9 * radiusScale, 0.6 * height, 0.05 * radiusScale),
+    new THREE.Vector3(1.5 * radiusScale, 0.52 * height, 0.1 * radiusScale), new THREE.Vector3(1.7 * radiusScale, 0.4 * height, 0.1 * radiusScale)
+  ]);
+  machineGroup.add(new THREE.Mesh(new THREE.TubeGeometry(pipeCurve, 24, 0.22 * radiusScale, 10, false), material));
+
+  // half sunk into the ground, leaning away from the camera
+  machineGroup.position.set(baseX, groundHeightAt(baseX, baseZ) - 0.15, baseZ);
+  machineGroup.rotation.set(leanX, 0, leanZ);
+  scene.add(machineGroup);
+
+  // smoke rises from the top of the leaning body
+  const topOfMachine = new THREE.Vector3(0, height * 0.98, 0).applyEuler(machineGroup.rotation).add(machineGroup.position);
+  smokeSources.push(topOfMachine);
+}
+makeWreckedMachine(3.6, -4.5, -7.2, -0.1, 0.06, ['#3b3050', '#8a7f98', '#c9bccb']);
+makeWreckedMachine(6.0, 1.8, -10.0, -0.12, -0.05, ['#3a2e4c', '#867a96', '#c6b6c4']);
+makeWreckedMachine(4.6, 3.9, -7.0, -0.09, 0.08, ['#40324e', '#8e8099', '#d0bfc6']);
+
+// ---------------------------------------------------------------------------
+// Smoke and falling ash (instanced billboard quads that loop seamlessly)
+// ---------------------------------------------------------------------------
+function makeBillboardCloud(instanceCount, originFor, cyclesFor, material) {
+  const baseQuad = new THREE.PlaneGeometry(1, 1);
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.index = baseQuad.index;
+  geometry.setAttribute('position', baseQuad.attributes.position);
+  geometry.setAttribute('uv', baseQuad.attributes.uv);
+  geometry.instanceCount = instanceCount;
+  const origins = new Float32Array(instanceCount * 3);
+  const phases = new Float32Array(instanceCount);
+  const cycles = new Float32Array(instanceCount);
+  const seeds = new Float32Array(instanceCount);
+  const random = seededRandom(instanceCount * 7 + 3);
+  for (let i = 0; i < instanceCount; i++) {
+    const origin = originFor(i, random);
+    origins.set([origin.x, origin.y, origin.z], i * 3);
+    phases[i] = (i / instanceCount + random() * 0.02) % 1;
+    cycles[i] = cyclesFor(i, random);
+    seeds[i] = random();
+  }
+  geometry.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(origins, 3));
+  geometry.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phases, 1));
+  geometry.setAttribute('aCycles', new THREE.InstancedBufferAttribute(cycles, 1));
+  geometry.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 1));
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+}
+
+const billboardVertexHeader = `
+  uniform float uTime;
+  uniform float uDuration;
+  attribute vec3 aOrigin;
+  attribute float aPhase;
+  attribute float aCycles;
+  attribute float aSeed;
+  varying vec2 vUv;
+  varying float vLife;
+  varying float vSeed;
+  vec3 cameraRight() { return vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); }
+  vec3 cameraUp() { return vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]); }
+`;
+
+// thin smoke: rises, drifts right, grows and fades
+const smokeMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  uniforms: { ...sharedUniforms },
+  vertexShader: `
+    ${billboardVertexHeader}
+    void main() {
+      float life = fract(aPhase + uTime / uDuration * aCycles);
+      vec3 center = aOrigin + vec3(1.0 * life + 0.25 * sin(life * 6.0 + aSeed * 6.28), life * 4.0, 0.3 * sin(life * 4.0 + aSeed * 9.0));
+      float size = mix(0.4, 1.7, life) * (0.8 + 0.4 * aSeed);
+      vec3 worldPosition = center + (cameraRight() * position.x + cameraUp() * position.y) * size;
+      vUv = uv; vLife = life; vSeed = aSeed;
+      gl_Position = projectionMatrix * viewMatrix * vec4(worldPosition, 1.0);
+    }
+  `,
+  fragmentShader: `
+    ${commonGlsl}
+    ${noiseGlsl}
+    varying vec2 vUv; varying float vLife; varying float vSeed;
+    void main() {
+      float radial = 1.0 - smoothstep(0.0, 0.5, length(vUv - 0.5));
+      radial *= radial;
+      float wisps = clamp(0.55 + 0.9 * noise2(vUv * 3.0 + vSeed * 20.0 + vec2(0.0, -vLife * 2.0)), 0.0, 1.0);
+      float lifeFade = smoothstep(0.0, 0.12, vLife) * (1.0 - smoothstep(0.45, 1.0, vLife));
+      vec3 col = mix(vec3(0.36, 0.27, 0.4), c_lavender, 0.3 + 0.4 * wisps);
+      gl_FragColor = vec4(col, radial * wisps * lifeFade * 0.45);
+    }
+  `
+});
+const smokePuffsPerMachine = 14;
+makeBillboardCloud(
+  smokeSources.length * smokePuffsPerMachine,
+  (index) => smokeSources[Math.floor(index / smokePuffsPerMachine)],
+  () => 1,
+  smokeMaterial
+);
+
+// falling ash flakes kept well away from the lens
+const ashMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  uniforms: { ...sharedUniforms },
+  vertexShader: `
+    ${billboardVertexHeader}
+    varying float vHeightFade;
+    void main() {
+      float fall = fract(aPhase - uTime / uDuration * aCycles);
+      float sway = 0.25 * sin(6.2832 * 2.0 * uTime / uDuration + aSeed * 6.28);
+      vec3 center = vec3(aOrigin.x + sway + 1.2 * fall, 5.0 * fall, aOrigin.z);
+      float size = 0.035 + 0.04 * aSeed;
+      vec3 worldPosition = center + (cameraRight() * position.x + cameraUp() * position.y) * size;
+      vUv = uv; vLife = fall; vSeed = aSeed;
+      vHeightFade = smoothstep(0.0, 0.3, center.y) * (1.0 - smoothstep(4.2, 5.0, center.y));
+      gl_Position = projectionMatrix * viewMatrix * vec4(worldPosition, 1.0);
+    }
+  `,
+  fragmentShader: `
+    ${commonGlsl}
+    varying vec2 vUv; varying float vLife; varying float vSeed; varying float vHeightFade;
+    void main() {
+      float radial = 1.0 - smoothstep(0.2, 0.5, length(vUv - 0.5));
+      vec3 col = mix(c_cream, c_lavender, vSeed);
+      gl_FragColor = vec4(col, radial * vHeightFade * 0.7);
+    }
+  `
+});
+makeBillboardCloud(
+  320,
+  (index, random) => new THREE.Vector3(-6 + random() * 12, 0, -12 + random() * 12.2),
+  (index, random) => (random() < 0.7 ? 1 : 2),
+  ashMaterial
+);
+
+// ---------------------------------------------------------------------------
+// Camera: one slow push in at ground level, looking up slightly
+// ---------------------------------------------------------------------------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.25, 0.22, 2.7), new THREE.Vector3(0.1, 0.23, 2.45),
+  new THREE.Vector3(-0.1, 0.25, 2.25), new THREE.Vector3(-0.25, 0.26, 2.15)
+]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.0, 1.45, -6), new THREE.Vector3(0.0, 1.42, -6),
+  new THREE.Vector3(0.05, 1.38, -6), new THREE.Vector3(0.1, 1.35, -6)
+]);
+const cameraPositionNow = new THREE.Vector3();
+const cameraLookNow = new THREE.Vector3();
+
+// ---------------------------------------------------------------------------
+// Master clock: everything below comes from t, then the video loops
+// ---------------------------------------------------------------------------
+const startTimeMs = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const t = ((performance.now() - startTimeMs) / 1000) % VIDEO_DURATION_SECONDS;
+  const cycle = (t / VIDEO_DURATION_SECONDS) * Math.PI * 2;
+
+  sharedUniforms.uTime.value = t;
+  // lantern glow slowly fades and returns, with a small flicker (whole cycles so it loops)
+  sharedUniforms.uLanternGlow.value = 0.7 + 0.2 * Math.cos(cycle) + 0.04 * Math.sin(cycle * 7);
+  lanternHalo.quaternion.copy(camera.quaternion);
+
+  // camera path with an eased progress and a tiny handheld sway
+  const linearProgress = t / VIDEO_DURATION_SECONDS;
+  const easedProgress = linearProgress * linearProgress * (3 - 2 * linearProgress);
+  cameraPositionCurve.getPoint(easedProgress, cameraPositionNow);
+  cameraLookCurve.getPoint(easedProgress, cameraLookNow);
+  camera.position.set(cameraPositionNow.x + Math.sin(cycle * 3) * 0.004, cameraPositionNow.y + Math.sin(cycle * 4) * 0.002, cameraPositionNow.z);
+  camera.lookAt(cameraLookNow);
+
+  gradePass.uniforms.uPhase.value = cycle;
+  gradePass.uniforms.uFade.value = smoothstepJs(0, FADE_SECONDS, t) * (1 - smoothstepJs(VIDEO_DURATION_SECONDS - FADE_SECONDS, VIDEO_DURATION_SECONDS, t));
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

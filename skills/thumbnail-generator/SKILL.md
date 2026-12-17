@@ -1,6 +1,6 @@
 ---
 name: youtube-thumbnail-prompt
-description: Asks for a doc name, reads documentary-content/inputs/<docName>/horizontal/narrative.txt and writes thumbnail-prompt.txt next to it with one image-generation prompt for a high-click-through YouTube thumbnail, including 6 or fewer words of on-image text. Use when the user asks for a thumbnail, thumbnail prompt, or thumbnail idea for their video.
+description: Asks for a doc name, reads documentary-content/inputs/<docName>/horizontal/narrative.txt and writes thumbnail-prompt.md next to it with one image-generation prompt for a high-click-through YouTube thumbnail, including 6 or fewer words of on-image text. Use when the user asks for a thumbnail, thumbnail prompt, or thumbnail idea for their video.
 ---
 
 # YouTube Thumbnail Prompt
@@ -24,7 +24,7 @@ Turn the user's `narrative.txt` into a single image-generation prompt for a YouT
    Pick 2-3 trends that fit this video's topic. Do not force a trend that clashes with the subject.
 4. Pick the thumbnail text (see rules below).
 5. Write the prompt (see template below).
-6. Write the result, in the format at the bottom, to `documentary-content/inputs/<docName>/horizontal/thumbnail-prompt.txt` (the same folder as narrative.txt). Do not print anything in chat. Only save the file, and do not show the picked text, the image prompt or the file path in the reply.
+6. Write the result, in the format at the bottom, to `documentary-content/inputs/<docName>/horizontal/thumbnail-prompt.md` (the same folder as narrative.txt). Do not print anything in chat. Only save the file, and do not show the picked text, the image prompt or the file path in the reply.
 
 ## Thumbnail text rules
 
@@ -96,7 +96,7 @@ A documentary-style dossier collage. The central subject is cut out as a crumple
 
 ## Output format
 
-Write this into `thumbnail-prompt.txt` as plain text:
+Write this into `thumbnail-prompt.md` as markdown:
 
 **Core hook:** one sentence on what the thumbnail sells.
 

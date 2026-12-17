@@ -108,7 +108,7 @@ export default function OrientationPage({ docName, orientation }: OrientationPag
 
   // File names shown on the page, they end with -mobile on the vertical page
   const narrativeFileName = addFileSuffix("narrative.md", orientation);
-  const descriptionFileName = addFileSuffix("description.txt", orientation);
+  const descriptionFileName = addFileSuffix("description.md", orientation);
   const finalVideoFileName = addFileSuffix("final_video.mp4", orientation);
   const storyboardSkillName = orientation === "vertical" ? "/documentary-storyboard-vertical" : "/documentary-storyboard";
 
@@ -197,7 +197,10 @@ export default function OrientationPage({ docName, orientation }: OrientationPag
         <StepSection step={narrationStep}>
           <button onClick={() => startStep("narration")}>Generate narration</button>
           <JobProgress job={jobs["narration"]} doneCount={audioDoneCount} totalCount={sceneCount} />
-          <NarrationPlayer docName={docName} orientation={orientation} scenes={scenes} />
+          <details>
+            <summary>output</summary>
+            <NarrationPlayer docName={docName} orientation={orientation} scenes={scenes} />
+          </details>
         </StepSection>
 
         <StepSection step={animationTypesStep}>
@@ -211,26 +214,51 @@ export default function OrientationPage({ docName, orientation }: OrientationPag
         <StepSection step={threejsStep}>
           <button onClick={() => startStep("threejs")}>Make Three.js clips</button>
           <JobProgress job={jobs["threejs"]} doneCount={threejsScenes.filter((scene) => scene.clipFile).length} totalCount={threejsScenes.length} />
-          <VideoGallery docName={docName} orientation={orientation} scenes={threejsScenes} />
+          <details>
+            <summary>output</summary>
+            {/* A link for each scene's animation, it opens the HTML in a new tab. A link shows up as soon as its HTML is made */}
+            <ul>
+              {threejsScenes.map((scene) => (
+                <li key={scene.sceneNumber}>
+                  {scene.htmlFile ? (
+                    <a href={getFileUrl("threejs_animations", docName, orientation, scene.htmlFile)} target="_blank">Open scene {scene.sceneNumber}</a>
+                  ) : (
+                    <span>Scene {scene.sceneNumber} not made yet</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </details>
         </StepSection>
 
         <StepSection step={parallaxStep}>
           <button onClick={() => startStep("parallax")}>Animate parallax scenes</button>
           <JobProgress job={jobs["parallax"]} doneCount={parallaxScenes.filter((scene) => scene.clipFile).length} totalCount={parallaxScenes.length} />
-          <VideoGallery docName={docName} orientation={orientation} scenes={parallaxScenes} />
+          <details>
+            <summary>output</summary>
+            <VideoGallery docName={docName} orientation={orientation} scenes={parallaxScenes} />
+          </details>
         </StepSection>
 
         <StepSection step={kreaStep}>
           <button onClick={() => startStep("krea")}>Animate Krea scenes</button>
           <JobProgress job={jobs["krea"]} doneCount={kreaScenes.filter((scene) => scene.clipFile).length} totalCount={kreaScenes.length} />
-          <VideoGallery docName={docName} orientation={orientation} scenes={kreaScenes} />
+          <details>
+            <summary>output</summary>
+            <VideoGallery docName={docName} orientation={orientation} scenes={kreaScenes} />
+          </details>
         </StepSection>
 
         <StepSection step={finalVideoStep}>
           <button onClick={() => startStep("final-video")}>Make final video</button>
           <JobProgress job={jobs["final-video"]} />
           {/* The job status is added to the link so the player loads the new file once a re-render finishes */}
-          {docStatus.finalVideoExists && <video className="final-video" src={getFileUrl("videos", docName, orientation, finalVideoFileName) + "?v=" + (jobs["final-video"] ? jobs["final-video"].status : "")} controls />}
+          {docStatus.finalVideoExists && (
+            <details>
+              <summary>output</summary>
+              <video className="final-video" src={getFileUrl("videos", docName, orientation, finalVideoFileName) + "?v=" + (jobs["final-video"] ? jobs["final-video"].status : "")} controls />
+            </details>
+          )}
         </StepSection>
 
         <StepSection step={descriptionStep}>

@@ -1,7 +1,7 @@
 # Makes a narrated 1080p clip for every scene picked as "threejs" in inputs/<doc_name>/animation_scenes_type.json.
 # It first runs threejs_html_maker.py, which makes the animations (threejs_animations/<doc_name>/scene_N.html) of those scenes.
 # For each of those scenes:
-#   1. opens the HTML in a headless Chromium (Playwright) and records it for as long as the scene's audio
+#   1. opens the HTML in a headless Chromium (Playwright) and saves it frame by frame for as long as the scene's audio
 #      (the animation was made with that same length), the raw recording is kept in videos/<doc_name>/threejs_renders/
 #   2. if the scene has a real photo (images/<doc_name>/real_photos/scene_N.*) it fades in over the video with its caption
 #   3. the clip drifts to black as the audio ends, and the narration from audio/<doc_name>/scene_N.* is attached
@@ -17,7 +17,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -62,6 +61,21 @@ caption_font_file = "/System/Library/Fonts/Helvetica.ttc"  # font used for the c
 caption_font_size = 32 if is_vertical else 28           # caption text size in pixels
 caption_padding_pixels = 14      # empty space around the caption text
 
+# Replaces the page's clock: time only moves when drawFrameAtTime is called
+fake_clock_script = """
+let fakeTimeMs = 0;
+let waitingFrameCallbacks = [];
+performance.now = () => fakeTimeMs;
+Date.now = () => fakeTimeMs;
+window.requestAnimationFrame = callback => waitingFrameCallbacks.push(callback);
+window.drawFrameAtTime = frameTimeMs => {
+    fakeTimeMs = frameTimeMs;
+    const callbacksToRun = waitingFrameCallbacks;
+    waitingFrameCallbacks = [];
+    callbacksToRun.forEach(callback => callback(frameTimeMs));
+};
+"""
+
 
 def get_media_seconds(media_path):
     # Ask ffprobe (comes with ffmpeg) how long a video or audio file is
@@ -77,29 +91,31 @@ def get_threejs_scene_numbers():
 
 
 def record_html_with_chromium(html_path, record_seconds, raw_video_path):
-    # Opens the HTML in headless Chromium at 1080p and records the screen for record_seconds, then saves the recording as raw_video_path
-    recording_temp_folder = raw_video_path + "_temp"
+    # Opens the HTML in headless Chromium and saves it as raw_video_path one frame at a time.
+    # The page gets a fake clock, so every frame is exactly 1/24 s apart however long it takes to draw.
+    unfinished_video_path = raw_video_path + "_unfinished.mp4"
+    total_frames = int(record_seconds * frames_per_second)
     with sync_playwright() as playwright:
-        # SwiftShader lets headless Chromium run WebGL even without a graphics window
-        browser = playwright.chromium.launch(args=["--ignore-gpu-blocklist", "--enable-unsafe-swiftshader"])
-        context = browser.new_context(viewport={"width": video_width, "height": video_height}, record_video_dir=recording_temp_folder, record_video_size={"width": video_width, "height": video_height})
-        page = context.new_page()
-        recording_start_time = time.time()
+        # Metal lets headless Chromium draw WebGL on the Mac's GPU, which is much faster than the CPU
+        browser = playwright.chromium.launch(args=["--use-angle=metal", "--ignore-gpu-blocklist"])
+        page = browser.new_page(viewport={"width": video_width, "height": video_height})
+        # Runs before the page's own code and replaces its clock
+        page.add_init_script(fake_clock_script)
         # networkidle waits until the three.js files from the CDN have loaded, so the animation is ready to play
         page.goto("file://" + html_path, wait_until="networkidle")
-        # The recording started before the page loaded, so remember how long the loading took, it is cut off the start later
-        load_seconds = time.time() - recording_start_time
-        page.wait_for_timeout(record_seconds * 1000)
-        # The video file is only written once the page is closed
-        page.close()
-        context.close()
+
+        # Encoder: takes the screenshots one by one and writes the mp4
+        encoder = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", str(frames_per_second), "-i", "-", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", unfinished_video_path], stdin=subprocess.PIPE)
+        for frame_number in range(total_frames):
+            frame_time_ms = frame_number * 1000 / frames_per_second
+            page.evaluate("frameTimeMs => window.drawFrameAtTime(frameTimeMs)", frame_time_ms)
+            encoder.stdin.write(page.screenshot(type="jpeg", quality=95))
+        encoder.stdin.close()
+        encoder.wait()
         browser.close()
 
-    # Cut the loading off the start and keep exactly record_seconds, then make it 1080p at our frame rate
-    recorded_video_path = glob.glob(recording_temp_folder + "/*.webm")[0]
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(load_seconds), "-i", recorded_video_path, "-t", str(record_seconds), "-vf", f"scale={video_width}:{video_height}:flags=lanczos,fps={frames_per_second}", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", raw_video_path], check=True)
-    os.remove(recorded_video_path)
-    os.rmdir(recording_temp_folder)
+    # Only give the video its real name once every frame is in it, so a stopped run is recorded again
+    os.replace(unfinished_video_path, raw_video_path)
 
 
 def get_caption(suggestions_path, scene_number):

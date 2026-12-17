@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Patchwork planet</title>
+<style>
+  /* black page with the 9:16 picture in the middle */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  #picture { position: relative; }
+  canvas { display: block; }
+  /* halftone dots over the whole picture, like the printed look of the scene image */
+  #halftone { position: absolute; inset: 0; background-image: radial-gradient(#000 25%, transparent 30%); background-size: 6px 6px; opacity: 0.12; pointer-events: none; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="picture"><div id="halftone"></div></div>
+<script type="module">
+import * as THREE from 'three';
+
+// Everything is placed using the pixels of the scene image (1440 x 2560), so the first frame lines up with it
+const DURATION_SECONDS = 8.88;
+const FOCAL_LENGTH_PIXELS = 3072;
+const PLANET_CENTER_PIXEL_X = 720;
+const PLANET_CENTER_PIXEL_Y = 1150;
+const PLANET_RADIUS_PIXELS = 620;
+const CAMERA_START_Z = 20;
+// at the start distance one pixel is this many meters (planet radius 620 px = about 4 m)
+const METERS_PER_PIXEL = CAMERA_START_Z / FOCAL_LENGTH_PIXELS;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const picture = document.getElementById('picture');
+picture.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a1c40);
+
+// Shifted lens: the planet center sits at pixel 1150 of the image, the look target lands there
+const fullHeightPixels = 2 * Math.max(PLANET_CENTER_PIXEL_Y, 2560 - PLANET_CENTER_PIXEL_Y);
+const fieldOfViewDegrees = 2 * Math.atan(fullHeightPixels / 2 / FOCAL_LENGTH_PIXELS) * 180 / Math.PI;
+const camera = new THREE.PerspectiveCamera(fieldOfViewDegrees, 1440 / fullHeightPixels, 1, 400);
+camera.setViewOffset(1440, fullHeightPixels, 0, fullHeightPixels / 2 - PLANET_CENTER_PIXEL_Y, 1440, 2560);
+
+// ---------- lights ----------
+scene.add(new THREE.AmbientLight(0xb8a0d8, 0.9));
+const coldLight = new THREE.DirectionalLight(0xbfd0ff, 1.2);
+coldLight.position.set(-6, 8, 6);
+scene.add(coldLight);
+const goldLight = new THREE.PointLight(0xffc24a, 25, 0, 2);
+goldLight.position.set(0, 0, 2);
+scene.add(goldLight);
+
+// Three flat shade steps give the illustrated look
+const shadeSteps = new THREE.DataTexture(new Uint8Array([90, 170, 255]), 3, 1, THREE.RedFormat);
+shadeSteps.needsUpdate = true;
+
+// ---------- helpers ----------
+
+// Same random numbers every time
+let randomSeed = 7;
+function seededRandom() {
+  randomSeed = (randomSeed * 16807) % 2147483647;
+  return randomSeed / 2147483647;
+}
+
+// Image pixel to meters on the planet plane
+function pixelToMetersX(pixelX) { return (pixelX - PLANET_CENTER_PIXEL_X) * METERS_PER_PIXEL; }
+function pixelToMetersY(pixelY) { return -(pixelY - PLANET_CENTER_PIXEL_Y) * METERS_PER_PIXEL; }
+
+// World position of an image pixel at a given distance from the start camera
+function pixelToWorld(pixelX, pixelY, distance) {
+  return new THREE.Vector3((pixelX - PLANET_CENTER_PIXEL_X) * distance / FOCAL_LENGTH_PIXELS, -(pixelY - PLANET_CENTER_PIXEL_Y) * distance / FOCAL_LENGTH_PIXELS, CAMERA_START_Z - distance);
+}
+
+// A flat colored shape facing the camera, its corners are image pixels.
+// Each new shape gets a bigger polygon offset so overlapping shapes never flicker (create back to front)
+let flatShapeCount = 0;
+function flatShape(pixelPoints, color, distance = CAMERA_START_Z, opacity = 1, parent = scene, zShift = 0) {
+  const corners = pixelPoints.map(([pixelX, pixelY]) => pixelToWorld(pixelX, pixelY, distance));
+  const geometry = new THREE.ShapeGeometry(new THREE.Shape(corners.map(corner => new THREE.Vector2(corner.x, corner.y))));
+  flatShapeCount++;
+  const material = new THREE.MeshBasicMaterial({ color: color, transparent: opacity < 1, opacity: opacity, depthWrite: opacity === 1, side: THREE.DoubleSide });
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -1;
+  material.polygonOffsetUnits = -4 * flatShapeCount;
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.z = CAMERA_START_Z - distance + zShift;
+  parent.add(mesh);
+  return mesh;
+}
+
+function flatOval(centerX, centerY, radiusX, radiusY, color, distance = CAMERA_START_Z, opacity = 1, parent = scene, zShift = 0) {
+  const points = [];
+  for (let step = 0; step < 48; step++) {
+    const angle = step / 48 * Math.PI * 2;
+    points.push([centerX + Math.cos(angle) * radiusX, centerY + Math.sin(angle) * radiusY]);
+  }
+  return flatShape(points, color, distance, opacity, parent, zShift);
+}
+
+// A shaded 3D part with a dark outline, so every shape is easy to tell apart
+function solidPart(parent, geometry, color, x = 0, y = 0, z = 0) {
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshToonMaterial({ color: color, gradientMap: shadeSteps, side: THREE.DoubleSide }));
+  mesh.position.set(x, y, z);
+  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 35), new THREE.LineBasicMaterial({ color: 0x1a1020 })));
+  parent.add(mesh);
+  return mesh;
+}
+
+// Soft round dot texture, used for glows and stars
+const dotCanvas = document.createElement('canvas');
+dotCanvas.width = 64;
+dotCanvas.height = 64;
+const dotContext = dotCanvas.getContext('2d');
+const dotGradient = dotContext.createRadialGradient(32, 32, 0, 32, 32, 32);
+dotGradient.addColorStop(0, 'rgba(255,255,255,1)');
+dotGradient.addColorStop(1, 'rgba(255,255,255,0)');
+dotContext.fillStyle = dotGradient;
+dotContext.fillRect(0, 0, 64, 64);
+const dotTexture = new THREE.CanvasTexture(dotCanvas);
+
+// Four pointed sparkle texture
+const sparkleCanvas = document.createElement('canvas');
+sparkleCanvas.width = 64;
+sparkleCanvas.height = 64;
+const sparkleContext = sparkleCanvas.getContext('2d');
+sparkleContext.fillStyle = '#fff';
+sparkleContext.beginPath();
+sparkleContext.moveTo(32, 0); sparkleContext.lineTo(37, 27); sparkleContext.lineTo(64, 32); sparkleContext.lineTo(37, 37);
+sparkleContext.lineTo(32, 64); sparkleContext.lineTo(27, 37); sparkleContext.lineTo(0, 32); sparkleContext.lineTo(27, 27);
+sparkleContext.fill();
+const sparkleTexture = new THREE.CanvasTexture(sparkleCanvas);
+
+// ---------- space: nebula, stars and sparkles ----------
+// big flat nebula plane at z = -60 with a few lighter clouds on it
+const nebulaPlane = new THREE.Mesh(new THREE.PlaneGeometry(400, 600), new THREE.MeshBasicMaterial({ color: 0x4a2a8a, transparent: true, opacity: 0.4, depthWrite: false }));
+nebulaPlane.position.z = -60;
+scene.add(nebulaPlane);
+flatOval(1200, 400, 700, 300, 0x7a4a9a, 80, 0.25);
+flatOval(200, 2100, 800, 350, 0x6a3a8a, 80, 0.3);
+flatOval(1300, 2300, 600, 300, 0x8a5aaa, 80, 0.2);
+
+// 900 stars at 90 m
+const starPositions = [];
+for (let star = 0; star < 900; star++) {
+  const direction = new THREE.Vector3(seededRandom() - 0.5, seededRandom() - 0.5, seededRandom() - 0.5).normalize().multiplyScalar(90);
+  starPositions.push(direction.x, direction.y, direction.z);
+}
+const starGeometry = new THREE.BufferGeometry();
+starGeometry.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
+scene.add(new THREE.Points(starGeometry, new THREE.PointsMaterial({ map: dotTexture, color: 0xfff2dc, size: 1.4, transparent: true, depthWrite: false })));
+
+// a few bright sparkles like in the scene image
+const sparkles = [];
+for (const [pixelX, pixelY, size] of [[300, 365, 7], [1120, 330, 8], [250, 490, 4], [1360, 1700, 4], [220, 2300, 6], [130, 1470, 3], [1270, 535, 3]]) {
+  const sparkle = new THREE.Sprite(new THREE.SpriteMaterial({ map: sparkleTexture, color: 0xfff2d0, blending: THREE.AdditiveBlending, depthWrite: false }));
+  sparkle.position.copy(pixelToWorld(pixelX, pixelY, 70));
+  sparkle.scale.setScalar(size);
+  scene.add(sparkle);
+  sparkles.push(sparkle);
+}
+
+// ---------- halo behind the planet ----------
+// pink clouds around the halo
+for (const [cloudX, cloudY, radiusX, radiusY] of [[230, 830, 230, 55], [380, 770, 150, 40], [1150, 780, 220, 50], [1300, 880, 140, 40], [120, 930, 110, 35]]) {
+  flatOval(cloudX, cloudY, radiusX, radiusY, 0xe0a8b8, 21, 0.85);
+}
+// cream disc and soft gold glow
+flatOval(PLANET_CENTER_PIXEL_X, PLANET_CENTER_PIXEL_Y, 720, 720, 0xf4e0a4, 21);
+const haloGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture, color: 0xffd890, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.55, transparent: true }));
+haloGlow.position.set(0, 0, -1.5);
+haloGlow.scale.setScalar(14);
+scene.add(haloGlow);
+// gold additive ring, radius 7 m at z = -3, it scales up while the video plays
+const haloRing = new THREE.Mesh(new THREE.RingGeometry(6.6, 7, 96), new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+haloRing.position.set(0, 0, -3);
+scene.add(haloRing);
+
+// ---------- planet: 6 chunks ----------
+const planet = new THREE.Group();
+scene.add(planet);
+// dark core seen through the gaps between the chunks
+const planetCore = new THREE.Mesh(new THREE.CircleGeometry(4, 64), new THREE.MeshBasicMaterial({ color: 0x24163a }));
+planetCore.position.z = -0.75;
+planet.add(planetCore);
+
+// point on the planet rim for an image pixel
+function projectToRim(pixelX, pixelY) {
+  const deltaX = pixelX - PLANET_CENTER_PIXEL_X;
+  const deltaY = pixelY - PLANET_CENTER_PIXEL_Y;
+  const length = Math.hypot(deltaX, deltaY);
+  return [PLANET_CENTER_PIXEL_X + deltaX / length * PLANET_RADIUS_PIXELS, PLANET_CENTER_PIXEL_Y + deltaY / length * PLANET_RADIUS_PIXELS];
+}
+
+// points along the rim from one point to another, direction +1 is clockwise on screen
+function rimArc(fromPoint, toPoint, direction) {
+  const fromAngle = Math.atan2(fromPoint[1] - PLANET_CENTER_PIXEL_Y, fromPoint[0] - PLANET_CENTER_PIXEL_X);
+  const toAngle = Math.atan2(toPoint[1] - PLANET_CENTER_PIXEL_Y, toPoint[0] - PLANET_CENTER_PIXEL_X);
+  let sweep = ((toAngle - fromAngle) * direction) % (Math.PI * 2);
+  if (sweep < 0) sweep += Math.PI * 2;
+  const points = [];
+  for (let step = 1; step < 30; step++) {
+    const angle = fromAngle + direction * sweep * step / 30;
+    points.push([PLANET_CENTER_PIXEL_X + Math.cos(angle) * PLANET_RADIUS_PIXELS, PLANET_CENTER_PIXEL_Y + Math.sin(angle) * PLANET_RADIUS_PIXELS]);
+  }
+  return points;
+}
+
+// junctions where 3 chunks meet and the spots where the seams reach the rim
+const junctionMountain = [700, 1060];
+const junctionRiver = [625, 1190];
+const junctionCityDesert = [745, 1380];
+const junctionCoast = [450, 1640];
+const rimTopLeft = projectToRim(330, 690);
+const rimTopRight = projectToRim(1160, 760);
+const rimLeft = projectToRim(100, 1270);
+const rimRight = projectToRim(1360, 1300);
+const rimBottomLeft = projectToRim(300, 1760);
+const rimBottomRight = projectToRim(1270, 1600);
+
+// the 9 seam lines between chunks, in image pixels
+const seamMountainForest = [rimTopLeft, [410, 815], [500, 880], [495, 950], junctionMountain];
+const seamMountainDesert = [junctionMountain, [760, 1010], [870, 960], [990, 930], [1040, 850], rimTopRight];
+const seamForestDesert = [junctionMountain, [700, 1130], junctionRiver];
+const seamForestCity = [junctionRiver, [480, 1260], [300, 1260], [180, 1275], rimLeft];
+const seamCityDesert = [junctionRiver, [725, 1290], junctionCityDesert];
+const seamCityCastle = [junctionCityDesert, [700, 1450], [620, 1540], junctionCoast];
+const seamCityOcean = [junctionCoast, [330, 1700], rimBottomLeft];
+const seamDesertCastle = [junctionCityDesert, [870, 1350], [1000, 1290], [1200, 1265], rimRight];
+const seamCastleOcean = [junctionCoast, [560, 1580], [740, 1550], [900, 1610], [1050, 1690], [1170, 1670], rimBottomRight];
+const reversed = seam => [...seam].reverse();
+
+// outline of each chunk: seams plus pieces of the rim
+const chunkOutlines = {
+  mountain: [...seamMountainForest, ...seamMountainDesert.slice(1), ...rimArc(rimTopRight, rimTopLeft, -1)],
+  forest: [...seamMountainForest, ...seamForestDesert.slice(1), ...seamForestCity.slice(1), ...rimArc(rimLeft, rimTopLeft, 1)],
+  desert: [...seamMountainDesert, ...rimArc(rimTopRight, rimRight, 1), ...reversed(seamDesertCastle), ...reversed(seamCityDesert).slice(1), ...reversed(seamForestDesert).slice(1, -1)],
+  city: [...seamForestCity, ...rimArc(rimLeft, rimBottomLeft, -1), ...reversed(seamCityOcean), ...reversed(seamCityCastle).slice(1), ...reversed(seamCityDesert).slice(1, -1)],
+  castle: [...seamDesertCastle, ...rimArc(rimRight, rimBottomRight, 1), ...reversed(seamCastleOcean), ...reversed(seamCityCastle)],
+  ocean: [...seamCastleOcean, ...rimArc(rimBottomRight, rimBottomLeft, 1), ...reversed(seamCityOcean)]
+};
+
+// painted bands of each chunk: [top pixel y, bottom pixel y, color]. The first color fills the whole chunk
+const chunkBands = {
+  mountain: { base: 0xf3dca4, bands: [[840, 1100, 0xe8e6f4], [960, 1100, 0xb9b4d0]] },
+  forest: { base: 0xc9d8a0, bands: [[900, 1300, 0x7a9a50], [1040, 1300, 0x4f7a42], [1190, 1300, 0x8ec4d4]] },
+  desert: { base: 0xf2b48a, bands: [[1000, 1400, 0xf5a066], [1130, 1400, 0xf08a4a], [1230, 1400, 0xd06a38]] },
+  city: { base: 0x8a5a9a, bands: [[1330, 1600, 0xd870a0], [1480, 1700, 0x9a4a8a], [1560, 1800, 0x3a2850]] },
+  castle: { base: 0xbfe0d8, bands: [[1380, 1700, 0x8aa890], [1520, 1700, 0x6a8a68]] },
+  ocean: { base: 0xe8a8b8, bands: [[1640, 1950, 0x5a9ab0], [1720, 1950, 0x3f8aa8], [1810, 1950, 0x2f6a8a]] }
+};
+
+// keep the part of a polygon above or below a horizontal line (image pixels, y goes down)
+function clipPolygonByY(points, limitY, keepBelow) {
+  const isInside = point => keepBelow ? point[1] >= limitY : point[1] <= limitY;
+  const crossing = (a, b) => [a[0] + (limitY - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), limitY];
+  const result = [];
+  for (let index = 0; index < points.length; index++) {
+    const current = points[index];
+    const previous = points[(index + points.length - 1) % points.length];
+    if (isInside(current)) {
+      if (!isInside(previous)) result.push(crossing(previous, current));
+      result.push(current);
+    } else if (isInside(previous)) {
+      result.push(crossing(previous, current));
+    }
+  }
+  return result;
+}
+
+// Build one chunk: thick body with a rock side, a painted front and its own scenery
+const chunkSideMaterial = new THREE.MeshBasicMaterial({ color: 0x4a3558 });
+const chunks = {};
+for (const chunkName of Object.keys(chunkOutlines)) {
+  const outlinePixels = chunkOutlines[chunkName];
+  const chunk = new THREE.Group();
+  planet.add(chunk);
+  chunks[chunkName] = chunk;
+
+  // thick body
+  const bodyShape = new THREE.Shape(outlinePixels.map(([pixelX, pixelY]) => new THREE.Vector2(pixelToMetersX(pixelX), pixelToMetersY(pixelY))));
+  const bodyGeometry = new THREE.ExtrudeGeometry(bodyShape, { depth: 0.7, bevelEnabled: false });
+  const body = new THREE.Mesh(bodyGeometry, [new THREE.MeshBasicMaterial({ color: chunkBands[chunkName].base }), chunkSideMaterial]);
+  body.position.z = -0.7;
+  chunk.add(body);
+
+  // painted bands on the front
+  for (const [bandTop, bandBottom, bandColor] of chunkBands[chunkName].bands) {
+    const bandPoints = clipPolygonByY(clipPolygonByY(outlinePixels, bandTop, true), bandBottom, false);
+    if (bandPoints.length >= 3) flatShape(bandPoints, bandColor, CAMERA_START_Z, 1, chunk, 0.002);
+  }
+
+  // the chunk drifts outward by 0.2 m at the start, then closes the gap
+  const centerPixel = outlinePixels.reduce((sum, point) => [sum[0] + point[0] / outlinePixels.length, sum[1] + point[1] / outlinePixels.length], [0, 0]);
+  chunk.userData.outwardDirection = new THREE.Vector3(pixelToMetersX(centerPixel[0]), pixelToMetersY(centerPixel[1]), 0).normalize();
+}
+
+// tiny helpers to place scenery on a chunk by image pixel
+function placeOnChunk(chunkName, mesh, pixelX, pixelY, depth = 0.1) {
+  mesh.position.set(pixelToMetersX(pixelX), pixelToMetersY(pixelY), depth);
+  chunks[chunkName].add(mesh);
+  return mesh;
+}
+function sceneryGroup() { return new THREE.Group(); }
+
+// ----- mountain chunk: a big flat topped mountain with snow, two small peaks -----
+function snowPeak(baseRadius, height, rockColor, snowColor, snowShare) {
+  const peak = sceneryGroup();
+  solidPart(peak, new THREE.CylinderGeometry(baseRadius * 0.28, baseRadius, height, 6), rockColor, 0, height / 2, 0);
+  const snowHeight = height * snowShare;
+  const snowBaseRadius = baseRadius * (0.28 + 0.72 * snowShare) * 1.04;
+  solidPart(peak, new THREE.CylinderGeometry(baseRadius * 0.29, snowBaseRadius, snowHeight, 6), snowColor, 0, height - snowHeight / 2, 0);
+  return peak;
+}
+placeOnChunk('mountain', snowPeak(1.15, 1.8, 0x8a7a98, 0xf4f2fb, 0.5), 720, 960, 0.2);
+placeOnChunk('mountain', snowPeak(0.65, 1.1, 0x8a7a98, 0xf4f2fb, 0.5), 570, 915, 0.5);
+placeOnChunk('mountain', snowPeak(0.6, 1.0, 0x8a7a98, 0xf4f2fb, 0.5), 860, 930, 0.5);
+
+// ----- forest chunk: layered pine trees and small houses -----
+function makeTree(size, color) {
+  const tree = sceneryGroup();
+  solidPart(tree, new THREE.CylinderGeometry(0.03 * size, 0.04 * size, 0.2 * size, 6), 0x5a3a2a, 0, 0.1 * size, 0);
+  solidPart(tree, new THREE.ConeGeometry(0.22 * size, 0.5 * size, 7), color, 0, 0.4 * size, 0);
+  solidPart(tree, new THREE.ConeGeometry(0.16 * size, 0.4 * size, 7), color, 0, 0.7 * size, 0);
+  return tree;
+}
+for (const [pixelX, pixelY, size, color] of [[170, 1010, 1.4, 0x2f6a3a], [230, 950, 1.7, 0x3f7a4a], [300, 880, 2.0, 0x2f6a3a], [340, 975, 1.5, 0x6a9a50], [400, 1060, 1.2, 0x3f7a4a], [160, 1090, 1.3, 0x6a9a50], [230, 1120, 1.2, 0x2f6a3a], [450, 1030, 1.1, 0x3f7a4a], [560, 1110, 1.0, 0x6a9a50]]) {
+  placeOnChunk('forest', makeTree(size, color), pixelX, pixelY, 0.15 + seededRandom() * 0.3);
+}
+function makeHouse() {
+  const house = sceneryGroup();
+  solidPart(house, new THREE.BoxGeometry(0.3, 0.2, 0.25), 0xecd2a8, 0, 0.1, 0);
+  const roof = solidPart(house, new THREE.ConeGeometry(0.26, 0.16, 4), 0xd8703a, 0, 0.28, 0);
+  roof.rotation.y = Math.PI / 4;
+  return house;
+}
+for (const [pixelX, pixelY] of [[385, 1050], [500, 965], [275, 1095]]) placeOnChunk('forest', makeHouse(), pixelX, pixelY, 0.2);
+
+// ----- desert chunk: dunes, red rock towers, a dome and an obelisk -----
+flatOval(900, 1210, 190, 55, 0xe87a3e, CAMERA_START_Z, 1, chunks.desert, 0.004);
+flatOval(1050, 1170, 150, 40, 0xffc27a, CAMERA_START_Z, 1, chunks.desert, 0.006);
+for (const [pixelX, pixelY, width, height] of [[1215, 1080, 0.55, 1.5], [1290, 1130, 0.5, 1.1], [1150, 1100, 0.4, 0.9]]) {
+  const tower = solidPart(chunks.desert, new THREE.BoxGeometry(width, height, 0.4), 0xb04a30, pixelToMetersX(pixelX), pixelToMetersY(pixelY) + height / 2, 0.3);
+  tower.rotation.y = 0.2;
+}
+const dome = solidPart(chunks.desert, new THREE.SphereGeometry(0.35, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), 0xd8703a, pixelToMetersX(935), pixelToMetersY(1090) + 0.2, 0.3);
+solidPart(chunks.desert, new THREE.CylinderGeometry(0.4, 0.4, 0.2, 20), 0xf0d8a8, pixelToMetersX(935), pixelToMetersY(1090) + 0.1, 0.3);
+solidPart(chunks.desert, new THREE.CylinderGeometry(0.03, 0.09, 1.2, 4), 0xe8c070, pixelToMetersX(1035), pixelToMetersY(1070) + 0.6, 0.3);
+
+// ----- city chunk: 60 instanced blocks with glowing windows -----
+const BLOCK_COUNT = 60;
+const WINDOWS_PER_BLOCK = 5;
+const cityGround = pixelToMetersY(1560);
+const blockMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshToonMaterial({ gradientMap: shadeSteps }), BLOCK_COUNT);
+const windowMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), BLOCK_COUNT * WINDOWS_PER_BLOCK);
+const blockColors = [0x6a3a7a, 0x8a4a8a, 0x4a2c5c, 0xa85a8a];
+const windowColors = [0xffd890, 0x4dd0ff, 0xffd890, 0xff9ac0];
+const placement = new THREE.Object3D();
+const colorHolder = new THREE.Color();
+for (let blockIndex = 0; blockIndex < BLOCK_COUNT; blockIndex++) {
+  const blockWidth = 0.2 + seededRandom() * 0.3;
+  const blockHeight = 0.4 + seededRandom() * seededRandom() * 1.6;
+  const blockDepth = 0.2 + seededRandom() * 0.3;
+  const blockX = pixelToMetersX(290 + seededRandom() * 400);
+  const blockZ = 0.1 + seededRandom() * 0.5;
+  placement.position.set(blockX, cityGround + blockHeight / 2, blockZ);
+  placement.scale.set(blockWidth, blockHeight, blockDepth);
+  placement.updateMatrix();
+  blockMesh.setMatrixAt(blockIndex, placement.matrix);
+  blockMesh.setColorAt(blockIndex, colorHolder.setHex(blockColors[blockIndex % blockColors.length]));
+  // windows on the front face of the block
+  for (let windowIndex = 0; windowIndex < WINDOWS_PER_BLOCK; windowIndex++) {
+    placement.position.set(blockX + (seededRandom() - 0.5) * blockWidth * 0.7, cityGround + 0.1 + seededRandom() * (blockHeight - 0.15), blockZ + blockDepth / 2 + 0.003);
+    placement.scale.set(0.04, 0.05, 1);
+    placement.updateMatrix();
+    windowMesh.setMatrixAt(blockIndex * WINDOWS_PER_BLOCK + windowIndex, placement.matrix);
+    windowMesh.setColorAt(blockIndex * WINDOWS_PER_BLOCK + windowIndex, colorHolder.setHex(windowColors[Math.floor(seededRandom() * windowColors.length)]));
+  }
+}
+chunks.city.add(blockMesh);
+chunks.city.add(windowMesh);
+
+// ----- castle chunk: rocky hill, wall and 3 lathe towers -----
+const hill = solidPart(chunks.castle, new THREE.SphereGeometry(1, 20, 12), 0x8a7a70, pixelToMetersX(1090), pixelToMetersY(1590), 0.2);
+hill.scale.set(1.9, 0.6, 0.9);
+solidPart(chunks.castle, new THREE.BoxGeometry(1.5, 0.45, 0.25), 0xa8a49c, pixelToMetersX(1060), pixelToMetersY(1520) + 0.2, 0.45);
+const towerProfile = [[0.001, 0], [0.16, 0], [0.14, 0.1], [0.13, 0.7], [0.19, 0.78], [0.19, 0.92], [0.001, 0.92]].map(([radius, height]) => new THREE.Vector2(radius, height));
+for (const [pixelX, pixelY, towerScale] of [[940, 1495, 1.0], [1090, 1430, 1.2], [1210, 1445, 1.1]]) {
+  const tower = solidPart(chunks.castle, new THREE.LatheGeometry(towerProfile, 16), 0xa8a49c, pixelToMetersX(pixelX), pixelToMetersY(pixelY), 0.4);
+  tower.scale.setScalar(towerScale);
+}
+placeOnChunk('castle', makeTree(1.3, 0x2f6a3a), 1260, 1500, 0.3);
+
+// ----- ocean chunk: waves, a dark rock and a lighthouse -----
+flatOval(820, 1830, 230, 28, 0xdff0f0, CAMERA_START_Z, 1, chunks.ocean, 0.004);
+flatOval(1020, 1860, 150, 20, 0xdff0f0, CAMERA_START_Z, 1, chunks.ocean, 0.006);
+flatOval(650, 1790, 120, 16, 0xbfe0e8, CAMERA_START_Z, 1, chunks.ocean, 0.008);
+const seaRock = solidPart(chunks.ocean, new THREE.IcosahedronGeometry(0.4, 1), 0x5a4040, pixelToMetersX(550), pixelToMetersY(1790), 0.3);
+seaRock.scale.set(1, 1.3, 0.8);
+solidPart(chunks.ocean, new THREE.CylinderGeometry(0.04, 0.06, 0.3, 10), 0xf4f0e8, pixelToMetersX(875), pixelToMetersY(1700) + 0.2, 0.2);
+solidPart(chunks.ocean, new THREE.SphereGeometry(0.07, 10, 8), 0xffd890, pixelToMetersX(875), pixelToMetersY(1700) + 0.4, 0.2);
+
+// ---------- glowing gold seams ----------
+const seamMaterial = new THREE.MeshBasicMaterial({ color: 0xe0b050 });
+const seamGlowMaterial = new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false });
+for (const seam of [seamMountainForest, seamMountainDesert, seamForestDesert, seamForestCity, seamCityDesert, seamCityCastle, seamCityOcean, seamDesertCastle, seamCastleOcean]) {
+  const curve = new THREE.CatmullRomCurve3(seam.map(([pixelX, pixelY]) => new THREE.Vector3(pixelToMetersX(pixelX), pixelToMetersY(pixelY), 0.06)));
+  planet.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 60, 0.05, 8), seamMaterial));
+  planet.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 60, 0.14, 8), seamGlowMaterial));
+}
+
+// ---------- throne and hooded figure on the mountain top ----------
+const throne = new THREE.Group();
+throne.position.set(0, 3.04, 0.45);
+throne.scale.setScalar(1.5);
+planet.add(throne);
+const throneColor = 0x45262e;
+const cloakColor = 0x6a2432;
+// base, seat and arms
+solidPart(throne, new THREE.CylinderGeometry(0.42, 0.46, 0.06, 6), 0x3a2a40, 0, 0.03, 0);
+solidPart(throne, new THREE.BoxGeometry(0.5, 0.24, 0.4), throneColor, 0, 0.18, 0);
+for (const side of [-1, 1]) solidPart(throne, new THREE.BoxGeometry(0.07, 0.2, 0.4), throneColor, side * 0.285, 0.4, 0);
+// backrest toward the camera: arched, beveled extrusion
+const backrestShape = new THREE.Shape();
+backrestShape.moveTo(-0.3, 0);
+backrestShape.lineTo(0.3, 0);
+backrestShape.lineTo(0.3, 0.46);
+backrestShape.quadraticCurveTo(0.3, 0.6, 0, 0.62);
+backrestShape.quadraticCurveTo(-0.3, 0.6, -0.3, 0.46);
+backrestShape.closePath();
+solidPart(throne, new THREE.ExtrudeGeometry(backrestShape, { depth: 0.07, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.015, bevelSegments: 2 }), 0x5a3038, 0, 0.06, 0.17);
+
+// figure seen from behind: shoulders, neck, hood and a long cloak hanging over the throne back
+const figure = new THREE.Group();
+figure.position.set(0, 0.3, 0);
+throne.add(figure);
+// body of the cloak as a lathed shape with soft folds
+const cloakProfile = [[0.001, 0], [0.24, 0], [0.23, 0.06], [0.19, 0.17], [0.15, 0.27], [0.17, 0.31], [0.12, 0.35], [0.06, 0.37], [0.001, 0.38]].map(([radius, height]) => new THREE.Vector2(radius, height));
+const cloakBodyGeometry = new THREE.LatheGeometry(cloakProfile, 40, 0, Math.PI * 2);
+const cloakBodyPositions = cloakBodyGeometry.attributes.position;
+for (let vertexIndex = 0; vertexIndex < cloakBodyPositions.count; vertexIndex++) {
+  const vertexX = cloakBodyPositions.getX(vertexIndex);
+  const vertexY = cloakBodyPositions.getY(vertexIndex);
+  const vertexZ = cloakBodyPositions.getZ(vertexIndex);
+  const foldAmount = 1 + 0.06 * Math.sin(Math.atan2(vertexZ, vertexX) * 6) * (1 - vertexY / 0.4);
+  cloakBodyPositions.setX(vertexIndex, vertexX * foldAmount);
+  cloakBodyPositions.setZ(vertexIndex, vertexZ * foldAmount);
+}
+cloakBodyGeometry.computeVertexNormals();
+solidPart(figure, cloakBodyGeometry, cloakColor);
+// steel neck and head under the hood, then the hood itself
+solidPart(figure, new THREE.CylinderGeometry(0.035, 0.045, 0.08, 12), 0x777b90, 0, 0.38, 0);
+solidPart(figure, new THREE.SphereGeometry(0.07, 16, 12), 0x777b90, 0, 0.45, -0.01);
+const hood = solidPart(figure, new THREE.SphereGeometry(0.095, 24, 16, 0, Math.PI * 2, 0, 2.4), 0x5a1c2a, 0, 0.46, 0.01);
+hood.scale.set(1, 1.15, 1.1);
+// long cloak: a plane that hangs from the shoulders down over the back of the throne with waves
+const cloakPlaneGeometry = new THREE.PlaneGeometry(0.34, 0.6, 14, 18);
+const cloakPlanePositions = cloakPlaneGeometry.attributes.position;
+for (let vertexIndex = 0; vertexIndex < cloakPlanePositions.count; vertexIndex++) {
+  const vertexX = cloakPlanePositions.getX(vertexIndex);
+  const vertexY = cloakPlanePositions.getY(vertexIndex);
+  const hangAmount = (0.3 - vertexY) / 0.6;
+  cloakPlanePositions.setX(vertexIndex, vertexX * (1 + hangAmount * 0.7));
+  cloakPlanePositions.setZ(vertexIndex, 0.13 + hangAmount * 0.17 + 0.025 * Math.sin(vertexX * 22 + hangAmount * 3));
+}
+cloakPlaneGeometry.computeVertexNormals();
+const cloakPlane = solidPart(figure, cloakPlaneGeometry, 0x7a2a3a, 0, 0.06, 0);
+// warm glow behind the figure, it fades in around 7 s when the camera reaches the throne
+const throneGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture, color: 0xffc24a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0 }));
+throneGlow.position.set(0, 0.55, -0.4);
+throneGlow.scale.setScalar(2.6);
+throne.add(throneGlow);
+
+// ---------- 3 floating rocks in front of the planet ----------
+const rocks = [];
+const rockSetups = [[-1.8, -4.5, 3, 1.2, [-1, 0.2, 0.2]], [0.5, -5, 3.4, 0.7, [0.2, -1, 0.1]], [1.6, -4.3, 2.8, 1.0, [1, 0.2, 0.2]]];
+for (const [rockX, rockY, rockZ, rockSize, driftDirection] of rockSetups) {
+  // faceted, deformed rock
+  const rockGeometry = new THREE.IcosahedronGeometry(rockSize / 2, 1);
+  const rockPositions = rockGeometry.attributes.position;
+  for (let vertexIndex = 0; vertexIndex < rockPositions.count; vertexIndex++) {
+    const stretch = 1 + 0.25 * Math.sin(rockPositions.getX(vertexIndex) * 9 + rockPositions.getY(vertexIndex) * 5) * Math.cos(rockPositions.getZ(vertexIndex) * 7);
+    rockPositions.setXYZ(vertexIndex, rockPositions.getX(vertexIndex) * stretch, rockPositions.getY(vertexIndex) * stretch * 0.65, rockPositions.getZ(vertexIndex) * stretch);
+  }
+  rockGeometry.computeVertexNormals();
+  const rock = solidPart(scene, rockGeometry, 0xb4a8a8, rockX, rockY, rockZ);
+  rock.userData.startPosition = new THREE.Vector3(rockX, rockY, rockZ);
+  rock.userData.driftDirection = new THREE.Vector3(...driftDirection).normalize();
+  rocks.push(rock);
+}
+
+// ---------- keep the picture 9:16 and as big as the window allows ----------
+function resizeToFit() {
+  const width = Math.floor(Math.min(window.innerWidth, window.innerHeight * 9 / 16));
+  renderer.setSize(width, Math.floor(width * 16 / 9));
+}
+window.addEventListener('resize', resizeToFit);
+resizeToFit();
+
+// ---------- camera path: start framed like the image, arc to the side, rise above the throne ----------
+const cameraPositionCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 20), new THREE.Vector3(4, 3.5, 13), new THREE.Vector3(1.2, 7.5, 5.5)]);
+const cameraLookCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 2, 0), new THREE.Vector3(0, 3.7, 0.3)]);
+
+// ---------- animation, one clock ----------
+const startTime = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+  const seconds = Math.min((performance.now() - startTime) / 1000, DURATION_SECONDS);
+  const progress = THREE.MathUtils.smoothstep(seconds / DURATION_SECONDS, 0, 1);
+
+  // camera
+  camera.position.copy(cameraPositionCurve.getPoint(progress));
+  camera.lookAt(cameraLookCurve.getPoint(progress));
+
+  // planet turns 12 degrees, chunks drift together and the gaps close in the first part
+  planet.rotation.y = THREE.MathUtils.degToRad(12) * progress;
+  const gapProgress = THREE.MathUtils.smoothstep(seconds / DURATION_SECONDS, 0, 0.8);
+  for (const chunk of Object.values(chunks)) chunk.position.copy(chunk.userData.outwardDirection).multiplyScalar(0.2 * (1 - gapProgress));
+
+  // seams pulse between 0.6 and 1.4 at 0.6 Hz
+  const seamPulse = 1 + 0.4 * Math.sin(seconds * Math.PI * 2 * 0.6);
+  seamMaterial.color.setHex(0xe0b050).multiplyScalar(seamPulse * 0.9);
+  seamGlowMaterial.opacity = 0.18 * seamPulse;
+
+  // halo grows from 1 to 1.15
+  haloRing.scale.setScalar(1 + 0.15 * progress);
+
+  // sparkles twinkle
+  sparkles.forEach((sparkle, index) => sparkle.material.opacity = 0.7 + 0.3 * Math.sin(seconds * 2 + index * 1.7));
+
+  // rocks drift at 0.2 m/s and turn slowly
+  rocks.forEach((rock, index) => {
+    rock.position.copy(rock.userData.startPosition).addScaledVector(rock.userData.driftDirection, 0.2 * seconds);
+    rock.rotation.y = seconds * 0.15 * (index + 1);
+    rock.rotation.x = seconds * 0.08;
+  });
+
+  // glow behind the throne fades in at 5 to 7 s, the figure breathes slowly
+  throneGlow.material.opacity = 0.5 * THREE.MathUtils.smoothstep(seconds, 5, 7);
+  figure.scale.y = 1 + 0.012 * Math.sin(seconds * 1.6);
+
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

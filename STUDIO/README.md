@@ -41,7 +41,7 @@ Every script in `src/` takes `--orientation horizontal` (used when left out) or 
 9. Parallax clips (`animate_parallax.py`)
 10. Krea clips (`animate_krea.py`)
 11. Final video (`final_video_generator.py`) -> `videos/<doc>/final_video.mp4`, unlocks when every scene has a clip
-12. YouTube description (`/youtube-description-maker`) -> `inputs/<doc>/description.txt`, unlocks after the final video
+12. YouTube description (`/youtube-description-maker`) -> `inputs/<doc>/description.md`, unlocks after the final video
 
 Clips are shown from `videos/<doc>/animated_narrated_clips/`, filtered by the animator picked for each scene.
 
